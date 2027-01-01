@@ -128,9 +128,8 @@ func (m *URLMapper) parseQueryString(values url.Values, params *QueryParams) {
 	// Temporal filters
 	if year := values.Get("year"); year != "" {
 		if year == "unknown" {
-			// Use -1 as a marker for "unknown" year (photos without dates)
-			unknownYear := -1
-			params.Year = &unknownYear
+			y := UnknownYear
+			params.Year = &y
 		} else if y, err := strconv.Atoi(year); err == nil && y >= 1900 && y <= 2100 {
 			params.Year = &y
 		}
@@ -267,7 +266,7 @@ func (m *URLMapper) BuildQueryString(params QueryParams) string {
 
 	// Temporal filters
 	if params.Year != nil {
-		if *params.Year == -1 {
+		if *params.Year == UnknownYear {
 			values.Set("year", "unknown")
 		} else {
 			values.Set("year", strconv.Itoa(*params.Year))
@@ -378,6 +377,14 @@ func (m *URLMapper) BuildFullURL(params QueryParams) string {
 	return path + query
 }
 
+// YearLabel formats the selected year for breadcrumbs and active filters.
+func YearLabel(year int) string {
+	if year == UnknownYear {
+		return "Unknown"
+	}
+	return strconv.Itoa(year)
+}
+
 // Breadcrumb represents a navigation breadcrumb
 type Breadcrumb struct {
 	Label string
@@ -395,7 +402,7 @@ func (m *URLMapper) BuildBreadcrumbs(params QueryParams) []Breadcrumb {
 
 	if params.Year != nil {
 		crumbs = append(crumbs, Breadcrumb{
-			Label: strconv.Itoa(*params.Year),
+			Label: YearLabel(*params.Year),
 			URL:   m.BuildFullURL(QueryParams{Year: params.Year, Limit: params.Limit}),
 		})
 	}

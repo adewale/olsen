@@ -36,7 +36,6 @@ func (e *Engine) Query(params QueryParams) (*QueryResult, error) {
 	}
 	if params.SortBy == "" {
 		params.SortBy = "date_taken"
-		params.SortOrder = "desc"
 	}
 
 	// Build query
@@ -133,7 +132,7 @@ func (e *Engine) buildWhereClause(params QueryParams) ([]string, []interface{}) 
 
 	// Temporal filters
 	if params.Year != nil {
-		if *params.Year == -1 {
+		if *params.Year == UnknownYear {
 			// Filter for photos without dates (unknown year)
 			where = append(where, "p.date_taken IS NULL")
 		} else {

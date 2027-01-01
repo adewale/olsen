@@ -1,6 +1,7 @@
 package explorer
 
 import (
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -156,6 +157,38 @@ func TestHTTPThumbnail(t *testing.T) {
 	}
 }
 
+func TestThumbnailCacheAfterReindex(t *testing.T) {
+	s := newTestServer(t)
+	const path = "/api/thumbnail/1/256"
+	// Two versions of one photo within a single second must have distinct
+	// grid URLs as well as distinct conditional request validators.
+	stamp := time.Date(2025, 1, 1, 0, 0, 0, 100, time.UTC)
+	setVersion := func(at time.Time) {
+		t.Helper()
+		if _, err := s.db.Exec("UPDATE photos SET indexed_at = ? WHERE id = 1", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setVersion(stamp)
+	first := get(t, s, path).Header().Get("ETag")
+	url := regexp.MustCompile(path + `[?]v=[0-9]+`)
+	gridURL := func() string {
+		return url.FindString(get(t, s, "/photos").Body.String())
+	}
+	before := gridURL()
+	setVersion(stamp.Add(time.Millisecond))
+	if after := gridURL(); before == "" || after == "" || after == before {
+		t.Errorf("thumbnail URL before = %q, after = %q", before, after)
+	}
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("If-None-Match", first)
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") == first {
+		t.Errorf("expected a fresh thumbnail, got status %d and ETag %q", rec.Code, rec.Header().Get("ETag"))
+	}
+}
+
 // TestHTTPGrayFacetClickReturnsFilteredResults is the HTTP-level pin for the
 // gray/grey classification bug: clicking the gray colour facet must filter,
 // not silently return every photo.
@@ -220,5 +253,47 @@ func TestHTTPZeroResultQueryRendersEmptyState(t *testing.T) {
 	}
 	if !offered {
 		t.Error("zero-result page does not link to color=gray&year=2023, the transition that has a photo")
+	}
+}
+
+func TestHTTPAscendingDatePagination(t *testing.T) {
+	s := newTestServer(t)
+	first := get(t, s, "/photos?sort=date_taken&order=asc&limit=1").Body.String()
+	if !strings.Contains(first, `href="/photo/2"`) {
+		t.Fatal("expected the older photo on page one")
+	}
+	next := regexp.MustCompile(`href="([^"]+)" aria-label="Go to next page"`).FindStringSubmatch(first)
+	if next == nil {
+		t.Fatal("missing next page link")
+	}
+	second := get(t, s, html.UnescapeString(next[1])).Body.String()
+	if !strings.Contains(second, `href="/photo/1"`) || !strings.Contains(second, `value="date_taken_asc" selected`) {
+		t.Errorf("next page lost ascending date order: %s", next[1])
+	}
+}
+
+func TestHTTPUnknownYear(t *testing.T) {
+	s := newTestServer(t)
+	testsupport.InsertPhotos(t, s.db, testsupport.NewPhoto().WithoutDate().Build())
+
+	page := get(t, s, "/photos?camera_make=Canon&limit=1&offset=1").Body.String()
+	if !strings.Contains(page, `href="/photos?limit=1" class="filter-chip"`) {
+		t.Error("removing the camera filter should return to page one")
+	}
+	if !strings.Contains(page, `href="/photos?camera_make=Canon&amp;limit=1&amp;year=unknown"`) {
+		t.Error("unknown year link should keep the camera and start at page one")
+	}
+	unknown := get(t, s, "/photos?camera_make=Canon&limit=1&year=unknown").Body.String()
+	for _, want := range []string{`href="/photo/3"`, `class="inspector-panel"`, "Unknown date", "Remove Unknown filter"} {
+		if !strings.Contains(unknown, want) {
+			t.Errorf("undated photo page missing %q", want)
+		}
+	}
+	if strings.Contains(unknown, "Jan 1, 0001") || strings.Contains(unknown, "Photos from -1") {
+		t.Error("undated photo page shows a placeholder date")
+	}
+	detail := get(t, s, "/photo/3").Body.String()
+	if !strings.Contains(detail, `href="/photos?year=unknown"`) || strings.Contains(detail, "January 1, 0001") {
+		t.Error("undated photo detail should link to the unknown year filter")
 	}
 }

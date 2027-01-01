@@ -18,6 +18,9 @@ func NewFacetURLBuilder(mapper *URLMapper) *FacetURLBuilder {
 // BuildURLsForFacets populates URL fields for all facet values
 // Key principle: Facet URLs should REFINE (add to) existing filters, not replace them
 func (b *FacetURLBuilder) BuildURLsForFacets(facets *FacetCollection, baseParams QueryParams) {
+	// The current page may be past the end of the new result set.
+	baseParams.Offset = 0
+
 	if facets.ColourName != nil {
 		b.buildColourURLs(facets.ColourName, baseParams)
 	}
@@ -67,9 +70,11 @@ func (b *FacetURLBuilder) buildColourURLs(facet *Facet, baseParams QueryParams) 
 func (b *FacetURLBuilder) buildYearURLs(facet *Facet, baseParams QueryParams) {
 	for i := range facet.Values {
 		p := baseParams
-		year := 0
-		if _, err := fmt.Sscanf(facet.Values[i].Value, "%d", &year); err != nil {
-			continue // non-numeric facet value; leave URL empty
+		year := UnknownYear
+		if facet.Values[i].Value != "unknown" {
+			if _, err := fmt.Sscanf(facet.Values[i].Value, "%d", &year); err != nil {
+				continue
+			}
 		}
 
 		if facet.Values[i].Selected {

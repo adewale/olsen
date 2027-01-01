@@ -257,25 +257,16 @@ func (s *Server) handleThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate ETag including indexed_at timestamp so it changes when photo is re-indexed
-	etag := fmt.Sprintf(`"%d-%s-%d"`, id, size, indexedAt.Unix())
-
-	// Check If-None-Match header for conditional requests
-	if match := r.Header.Get("If-None-Match"); match != "" {
-		if match == etag {
-			// Client has the current version, send 304 Not Modified
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-	}
-
-	// Set cache headers
-	// Use a shorter cache time and rely on ETags for efficient caching
-	// This prevents stale images when navigating between different filtered views
-	w.Header().Set("Content-Type", "image/jpeg")
+	// Re-indexing keeps the photo ID and can happen twice in the same second.
+	etag := fmt.Sprintf(`"%d-%s-%d"`, id, size, indexedAt.UnixNano())
 	w.Header().Set("Cache-Control", "public, max-age=3600, must-revalidate")
 	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 
+	w.Header().Set("Content-Type", "image/jpeg")
 	if _, err := w.Write(thumbnail); err != nil {
 		log.Printf("Thumbnail write error: %v", err)
 	}
@@ -402,7 +393,9 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 
 	// Build title from params
 	title := "Photos"
-	if params.Year != nil {
+	if params.Year != nil && *params.Year == query.UnknownYear {
+		title = "Photos with unknown dates"
+	} else if params.Year != nil {
 		title = fmt.Sprintf("Photos from %d", *params.Year)
 		if params.Month != nil {
 			monthNames := []string{"", "January", "February", "March", "April", "May", "June",
@@ -422,15 +415,12 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 
 	// Determine current sort value for dropdown
 	currentSort := "date_taken_desc" // default
-	if params.SortBy != "" {
-		if params.SortBy == "date_taken" {
-			if params.SortOrder == "asc" {
-				currentSort = "date_taken_asc"
-			}
-			// else stays date_taken_desc
-		} else {
-			currentSort = params.SortBy
+	if params.SortBy == "" || params.SortBy == "date_taken" {
+		if params.SortOrder == "asc" {
+			currentSort = "date_taken_asc"
 		}
+	} else {
+		currentSort = params.SortBy
 	}
 
 	data := map[string]interface{}{
@@ -460,6 +450,7 @@ type ActiveFilter struct {
 // buildActiveFilters extracts active filters from query params
 func (s *Server) buildActiveFilters(params query.QueryParams) []ActiveFilter {
 	filters := []ActiveFilter{}
+	params.Offset = 0
 
 	// Colour filter
 	if len(params.ColourName) > 0 {
@@ -482,7 +473,7 @@ func (s *Server) buildActiveFilters(params query.QueryParams) []ActiveFilter {
 		// Month and Day are independent dimensions
 		filters = append(filters, ActiveFilter{
 			Type:      "year",
-			Label:     fmt.Sprintf("%d", *params.Year),
+			Label:     query.YearLabel(*params.Year),
 			RemoveURL: s.urlMapper.BuildFullURL(p),
 		})
 	}

@@ -2,6 +2,9 @@ package query
 
 import "time"
 
+// UnknownYear selects photos with no capture date. A nil Year selects all years.
+const UnknownYear = -1
+
 // QueryParams represents all possible query filters
 type QueryParams struct {
 	// Temporal filters

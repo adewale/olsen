@@ -377,7 +377,7 @@
         <div class="recent-grid">
             {{range .Photos}}
             <a href="/photo/{{.ID}}" class="recent-card">
-                <img src="/api/thumbnail/{{.ID}}/256?v={{.IndexedAt.Unix}}" alt="Photo" loading="lazy">
+                <img src="/api/thumbnail/{{.ID}}/256?v={{.IndexedAt.UnixNano}}" alt="Photo" loading="lazy">
                 <div class="recent-card-info">
                     <div class="recent-card-camera">{{.CameraMake}} {{.CameraModel}}</div>
                     <div class="recent-card-date">{{.DateTaken.Format "Jan 2, 2006"}}</div>

@@ -273,10 +273,7 @@ func (e *Engine) computeYearFacet(params QueryParams) (*Facet, error) {
 		label := year
 
 		if year == "unknown" {
-			// Check if filtering by unknown year (Year = nil or negative value as marker)
-			if params.Year != nil && *params.Year == -1 {
-				selected = true
-			}
+			selected = params.Year != nil && *params.Year == UnknownYear
 			label = "Unknown"
 		} else {
 			// Check if this year is selected
@@ -302,8 +299,8 @@ func (e *Engine) computeYearFacet(params QueryParams) (*Facet, error) {
 
 // computeMonthFacet computes month facet (only shown when year is selected)
 func (e *Engine) computeMonthFacet(params QueryParams) (*Facet, error) {
-	// Only show month facet if year is selected
-	if params.Year == nil {
+	// Photos without a date have no month to group by.
+	if params.Year == nil || *params.Year == UnknownYear {
 		return &Facet{
 			Name:   "month",
 			Label:  "Month",
