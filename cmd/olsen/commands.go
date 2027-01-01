@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,6 +40,14 @@ func indexCommand(photoDir, dbPath string, workers int, perfstats bool) error {
 
 	// Create indexer engine
 	engine := indexer.NewEngine(db, workers)
+	defer func() {
+		if err := engine.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "Error closing quality log: %v\n", err)
+		}
+	}()
+	if perfstats {
+		engine.EnablePerfTracking()
+	}
 
 	// Index directory
 	fmt.Println("Indexing photos...")
@@ -49,8 +59,18 @@ func indexCommand(photoDir, dbPath string, workers int, perfstats bool) error {
 	startTime := time.Now()
 
 	// Set up progress callback with inline progress bar
+	// Workers may report completion concurrently and out of order.
+	var progressMu sync.Mutex
+	var lastProcessed int
 	var lastUpdate time.Time
 	engine.SetProgressCallback(func(processed, total int) {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		if processed <= lastProcessed {
+			return
+		}
+		lastProcessed = processed
+
 		// Throttle updates to avoid excessive terminal writes (max 4 updates/sec)
 		now := time.Now()
 		if now.Sub(lastUpdate) < 250*time.Millisecond && processed < total {
@@ -113,6 +133,12 @@ func indexCommand(photoDir, dbPath string, workers int, perfstats bool) error {
 	}
 	fmt.Printf("  Database: %s\n", dbPath)
 
+	if perfstats {
+		summary, details := engine.GetPerfSummary(), engine.GetPerfStats()
+		indexer.PrintPerfStats(summary, details)
+		filename := time.Now().Format("perfstats_20060102_150405.000000000.json")
+		return indexer.ExportPerfStatsJSON(filename, summary, details)
+	}
 	return nil
 }
 
@@ -144,9 +170,9 @@ func statsCommand(dbPath string) error {
 
 	// Get camera counts
 	rows, err := db.Query(`
-		SELECT camera_make || ' ' || camera_model as camera, COUNT(*) as count
+		SELECT trim(coalesce(camera_make, '') || ' ' || coalesce(camera_model, '')) as camera, COUNT(*) as count
 		FROM photos
-		WHERE camera_make IS NOT NULL
+		WHERE camera_make IS NOT NULL OR camera_model IS NOT NULL
 		GROUP BY camera_make, camera_model
 		ORDER BY count DESC
 		LIMIT 5
@@ -189,7 +215,7 @@ func statsCommand(dbPath string) error {
 	return nil
 }
 
-// analyzeCommand performs burst detection and duplicate analysis
+// analyzeCommand performs burst detection
 func analyzeCommand(dbPath string) error {
 	// Check database exists
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
@@ -208,13 +234,17 @@ func analyzeCommand(dbPath string) error {
 	// Detect bursts
 	fmt.Println("  Detecting burst sequences...")
 	burstDetector := indexer.NewBurstDetector(db)
-	burstCount, err := burstDetector.DetectBursts()
+	bursts, err := burstDetector.DetectBursts()
 	if err != nil {
 		return fmt.Errorf("burst detection failed: %v", err)
 	}
 
+	if err := burstDetector.SaveBursts(bursts); err != nil {
+		return fmt.Errorf("failed to save bursts: %w", err)
+	}
+
 	fmt.Printf("\nAnalysis complete\n")
-	fmt.Printf("  Burst groups detected: %d\n", burstCount)
+	fmt.Printf("  Burst groups detected: %d\n", len(bursts))
 
 	return nil
 }
@@ -283,10 +313,11 @@ func showCommand(dbPath string, photoID int) error {
 	defer db.Close()
 
 	// Query photo metadata
-	var filePath, cameraMake, cameraModel, lensModel string
+	var filePath string
+	var cameraMake, cameraModel, lensModel, shutterSpeed sql.NullString
 	var dateTaken, indexedAt sql.NullString
 	var iso sql.NullInt64
-	var aperture, shutterSpeed, focalLength sql.NullFloat64
+	var aperture, focalLength sql.NullFloat64
 
 	err = db.QueryRow(`
 		SELECT file_path, camera_make, camera_model, lens_model,
@@ -312,9 +343,11 @@ func showCommand(dbPath string, photoID int) error {
 	if dateTaken.Valid {
 		fmt.Printf("Date taken: %s\n", dateTaken.String)
 	}
-	fmt.Printf("Camera: %s %s\n", cameraMake, cameraModel)
-	if lensModel != "" {
-		fmt.Printf("Lens: %s\n", lensModel)
+	if camera := strings.TrimSpace(cameraMake.String + " " + cameraModel.String); camera != "" {
+		fmt.Printf("Camera: %s\n", camera)
+	}
+	if lensModel.Valid {
+		fmt.Printf("Lens: %s\n", lensModel.String)
 	}
 	if iso.Valid {
 		fmt.Printf("ISO: %d\n", iso.Int64)
@@ -323,7 +356,7 @@ func showCommand(dbPath string, photoID int) error {
 		fmt.Printf("Aperture: f/%.1f\n", aperture.Float64)
 	}
 	if shutterSpeed.Valid {
-		fmt.Printf("Shutter speed: %.4fs\n", shutterSpeed.Float64)
+		fmt.Printf("Shutter speed: %ss\n", shutterSpeed.String)
 	}
 	if focalLength.Valid {
 		fmt.Printf("Focal length: %.1fmm\n", focalLength.Float64)
@@ -358,7 +391,7 @@ func thumbnailCommand(dbPath string, photoID int, outputPath string, size int) e
 	// Query thumbnail
 	var thumbnailData []byte
 	err = db.QueryRow(`
-		SELECT thumbnail_data
+		SELECT data
 		FROM thumbnails
 		WHERE photo_id = ? AND size = ?
 	`, photoID, thumbnailSize).Scan(&thumbnailData)
@@ -370,9 +403,15 @@ func thumbnailCommand(dbPath string, photoID int, outputPath string, size int) e
 		return fmt.Errorf("failed to query thumbnail: %v", err)
 	}
 
-	// Write thumbnail to file
-	if err := os.WriteFile(outputPath, thumbnailData, 0644); err != nil {
-		return fmt.Errorf("failed to write thumbnail: %v", err)
+	// Never truncate an existing file, including an original photo or the catalog.
+	out, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to create thumbnail: %w", err)
+	}
+	_, writeErr := out.Write(thumbnailData)
+	if err := errors.Join(writeErr, out.Close()); err != nil {
+		_ = os.Remove(outputPath)
+		return fmt.Errorf("failed to write thumbnail: %w", err)
 	}
 
 	fmt.Printf("Thumbnail saved to: %s\n", outputPath)

@@ -159,7 +159,7 @@ TOP 10 SLOWEST PHOTOS:
 
 Performance data is automatically exported to a timestamped JSON file:
 
-**Filename**: `perfstats_YYYYMMDD_HHMMSS.json`
+**Filename**: `perfstats_YYYYMMDD_HHMMSS.nnnnnnnnn.json`
 
 **Structure**:
 ```json

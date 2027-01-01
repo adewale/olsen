@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/adewale/olsen/internal/database"
@@ -36,12 +37,14 @@ type Photo struct {
 
 // DetectBursts finds all burst sequences in the database
 func (bd *BurstDetector) DetectBursts() ([][]int, error) {
-	// Query all photos ordered by date
+	// Only compare photos with enough EXIF data to verify a match.
 	rows, err := bd.db.Query(`
 		SELECT id, file_path, date_taken, camera_make, camera_model, focal_length
 		FROM photos
 		WHERE date_taken IS NOT NULL
-		ORDER BY date_taken
+		  AND TRIM(camera_make) <> '' AND TRIM(camera_model) <> ''
+		  AND focal_length > 0
+		ORDER BY date_taken, id
 	`)
 	if err != nil {
 		return nil, err
@@ -51,29 +54,18 @@ func (bd *BurstDetector) DetectBursts() ([][]int, error) {
 	var photos []Photo
 	for rows.Next() {
 		var p Photo
-		var dateTakenStr string
-		err := rows.Scan(&p.ID, &p.FilePath, &dateTakenStr, &p.CameraMake, &p.CameraModel, &p.FocalLength)
-		if err != nil {
+		if err := rows.Scan(&p.ID, &p.FilePath, &p.DateTaken, &p.CameraMake, &p.CameraModel, &p.FocalLength); err != nil {
 			return nil, err
 		}
-
-		// Parse date
-		p.DateTaken, err = time.Parse("2006-01-02 15:04:05", dateTakenStr)
-		if err != nil {
-			// Try alternative format
-			p.DateTaken, err = time.Parse(time.RFC3339, dateTakenStr)
-			if err != nil {
-				continue // Skip photos with unparseable dates
-			}
+		// The SQLite driver returns zero time for unparseable DATETIME values.
+		if !p.DateTaken.IsZero() {
+			photos = append(photos, p)
 		}
-
-		photos = append(photos, p)
 	}
-
-	// Detect bursts
-	bursts := bd.findBurstSequences(photos)
-
-	return bursts, nil
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return bd.findBurstSequences(photos), nil
 }
 
 // findBurstSequences finds burst sequences in a list of photos
@@ -90,6 +82,10 @@ func (bd *BurstDetector) findBurstSequences(photos []Photo) [][]int {
 
 		// Try to extend burst from this starting point
 		for j := i + 1; j < len(photos); j++ {
+			last := photos[burst[len(burst)-1]]
+			if photos[j].DateTaken.Sub(last.DateTaken) > bd.maxTimeDelta {
+				break // Photos are ordered by date, so no later photo can match.
+			}
 			if bd.canExtendBurst(photos, burst, j) {
 				burst = append(burst, j)
 			}
@@ -144,42 +140,54 @@ func abs(x float64) float64 {
 	return x
 }
 
-// SaveBursts saves detected burst groups to the database
+// SaveBursts atomically replaces the previous analysis, including when no
+// bursts remain. On failure the prior groups and photo memberships survive.
 func (bd *BurstDetector) SaveBursts(bursts [][]int) error {
-	for burstIdx, burst := range bursts {
-		if len(burst) == 0 {
-			continue
+	tx, err := bd.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		UPDATE photos SET burst_group_id = NULL, burst_sequence = NULL,
+		                  burst_count = NULL, is_burst_representative = FALSE
+		WHERE burst_group_id IS NOT NULL
+	`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM burst_groups"); err != nil {
+		return err
+	}
+
+	for _, burst := range bursts {
+		if len(burst) < bd.minBurstSize {
+			return fmt.Errorf("burst requires at least %d photos", bd.minBurstSize)
 		}
-
-		// Generate burst group ID
-		burstGroupID := time.Now().Format("20060102150405") + "_" + string(rune('0'+burstIdx))
-
-		// Get first photo's date for burst group metadata
-		var dateTaken string
+		// Use the representative photo for a stable ID across repeated runs.
+		burstGroupID := fmt.Sprintf("burst-%d", burst[0])
+		var dateTaken, lastDateTaken time.Time
 		var cameraMake, cameraModel string
-		err := bd.db.QueryRow(`
+		err := tx.QueryRow(`
 			SELECT date_taken, camera_make, camera_model
 			FROM photos WHERE id = ?
 		`, burst[0]).Scan(&dateTaken, &cameraMake, &cameraModel)
 		if err != nil {
 			return err
 		}
-
-		// Calculate time span (in seconds)
-		var lastDateTaken string
-		err = bd.db.QueryRow(`
+		err = tx.QueryRow(`
 			SELECT date_taken FROM photos WHERE id = ?
 		`, burst[len(burst)-1]).Scan(&lastDateTaken)
 		if err != nil {
 			return err
 		}
-
-		firstTime, _ := time.Parse("2006-01-02 15:04:05", dateTaken)
-		lastTime, _ := time.Parse("2006-01-02 15:04:05", lastDateTaken)
-		timeSpan := lastTime.Sub(firstTime).Seconds()
+		if dateTaken.IsZero() || lastDateTaken.Before(dateTaken) {
+			return fmt.Errorf("invalid date range for %s", burstGroupID)
+		}
+		timeSpan := lastDateTaken.Sub(dateTaken).Seconds()
 
 		// Insert burst group
-		_, err = bd.db.Exec(`
+		_, err = tx.Exec(`
 			INSERT INTO burst_groups (
 				id, photo_count, date_taken, camera_make, camera_model,
 				representative_photo_id, time_span_seconds
@@ -191,21 +199,28 @@ func (bd *BurstDetector) SaveBursts(bursts [][]int) error {
 
 		// Update photos with burst metadata
 		for position, photoID := range burst {
-			_, err := bd.db.Exec(`
+			result, err := tx.Exec(`
 				UPDATE photos
 				SET burst_group_id = ?,
 				    burst_sequence = ?,
 				    burst_count = ?,
 				    is_burst_representative = ?
-				WHERE id = ?
+				WHERE id = ? AND burst_group_id IS NULL
 			`, burstGroupID, position, len(burst), position == 0, photoID)
 			if err != nil {
 				return err
 			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return fmt.Errorf("missing or repeated photo %d in %s", photoID, burstGroupID)
+			}
 		}
 	}
 
-	return nil
+	return tx.Commit()
 }
 
 // GetBurstStats returns statistics about detected bursts
@@ -234,8 +249,12 @@ type BurstGroup struct {
 
 // GetAllBursts retrieves all burst groups from the database
 func (bd *BurstDetector) GetAllBursts() ([]BurstGroup, error) {
+	// Read groups and members in one query. In-memory catalogs only have one
+	// connection, so a second query while iterating rows would block forever.
 	rows, err := bd.db.Query(`
-		SELECT id, created_at FROM burst_groups ORDER BY date_taken
+		SELECT b.id, b.created_at, p.id
+		FROM burst_groups b JOIN photos p ON p.burst_group_id = b.id
+		ORDER BY b.date_taken, b.id, p.burst_sequence
 	`)
 	if err != nil {
 		return nil, err
@@ -245,36 +264,15 @@ func (bd *BurstDetector) GetAllBursts() ([]BurstGroup, error) {
 	var groups []BurstGroup
 	for rows.Next() {
 		var g BurstGroup
-		var createdAtStr string
-		err := rows.Scan(&g.ID, &createdAtStr)
-		if err != nil {
+		var photoID int
+		if err := rows.Scan(&g.ID, &g.CreatedAt, &photoID); err != nil {
 			return nil, err
 		}
-
-		g.CreatedAt, _ = time.Parse("2006-01-02 15:04:05", createdAtStr)
-
-		// Get photos for this burst
-		photoRows, err := bd.db.Query(`
-			SELECT id FROM photos
-			WHERE burst_group_id = ?
-			ORDER BY burst_sequence
-		`, g.ID)
-		if err != nil {
-			return nil, err
+		if len(groups) == 0 || groups[len(groups)-1].ID != g.ID {
+			groups = append(groups, g)
 		}
-
-		for photoRows.Next() {
-			var photoID int
-			if err := photoRows.Scan(&photoID); err != nil {
-				photoRows.Close()
-				return nil, err
-			}
-			g.PhotoIDs = append(g.PhotoIDs, photoID)
-		}
-		photoRows.Close()
-
-		groups = append(groups, g)
+		group := &groups[len(groups)-1]
+		group.PhotoIDs = append(group.PhotoIDs, photoID)
 	}
-
-	return groups, nil
+	return groups, rows.Err()
 }

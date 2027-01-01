@@ -1,17 +1,20 @@
 package indexer
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/adewale/olsen/internal/database"
+	"github.com/adewale/olsen/pkg/models"
 )
 
 func TestBurstDetection(t *testing.T) {
 	if testing.Short() {
-		t.Skip("Skipping in short mode: indexes 14 ~20MB DNG fixtures (very slow under -race)")
+		t.Skip("Skipping in short mode: indexes three ~20MB DNG fixtures (very slow under -race)")
 	}
 
 	// Use the DNG test fixtures which include a burst sequence (images 9-11)
@@ -24,17 +27,26 @@ func TestBurstDetection(t *testing.T) {
 	// Create temporary database
 	dbPath := filepath.Join(t.TempDir(), "burst_test.db")
 
-	// Index the test data
 	db, err := database.Open(dbPath)
 	if err != nil {
-		t.Fatalf("Failed to open database: %v", err)
+		t.Fatal(err)
 	}
 	defer db.Close()
 
-	engine := NewEngine(db, 2)
-	err = engine.IndexDirectory(testDataPath)
-	if err != nil {
-		t.Fatalf("Failed to index test data: %v", err)
+	// TestIndexDirectoryIntegration covers the entire DNG directory.
+	// Here we want to prove that the three burst fixtures group together.
+	files, err := filepath.Glob(filepath.Join(testDataPath, "*_burst_*.dng"))
+	if err != nil || len(files) != 3 {
+		t.Fatalf("expected three burst fixtures, got %v, error %v", files, err)
+	}
+	for _, file := range files {
+		engine := NewEngine(db, 1)
+		if err := engine.IndexDirectory(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Detect bursts
@@ -74,6 +86,71 @@ func TestBurstDetection(t *testing.T) {
 
 	if burstCount != len(bursts) {
 		t.Errorf("Expected %d burst groups, got %d", len(bursts), burstCount)
+	}
+}
+
+func TestBurstAnalysisReplacement(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	start := mustParseTime("2025-05-15 12:00:00")
+	for i := range 6 {
+		photo := &models.PhotoMetadata{
+			FilePath:  fmt.Sprintf("photo%d.jpg", i),
+			DateTaken: start.Add(time.Duration(i) * 750 * time.Millisecond),
+		}
+		// The last three photos lack camera and lens data. Unknown values
+		// must neither count as a match nor prevent analysis of the others.
+		if i < 3 {
+			photo.CameraMake, photo.CameraModel, photo.FocalLength = "Canon", "R5", 50
+		}
+		if err := db.InsertPhoto(photo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	detector := NewBurstDetector(db)
+	bursts, err := detector.DetectBursts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bursts) != 1 || !slices.Equal(bursts[0], []int{1, 2, 3}) {
+		t.Fatalf("unexpected bursts: %v", bursts)
+	}
+
+	for range 2 {
+		if err := detector.SaveBursts(bursts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An invalid middle ID fails after a partial write. The existing group
+	// must be restored with all its original members.
+	if err := detector.SaveBursts([][]int{{1, 999, 3}}); err == nil {
+		t.Fatal("saved a burst with a missing photo")
+	}
+
+	groups, err := detector.GetAllBursts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].CreatedAt.IsZero() || !slices.Equal(groups[0].PhotoIDs, bursts[0]) {
+		t.Fatalf("unexpected stored bursts: %+v", groups)
+	}
+	var span float64
+	if err := db.QueryRow("SELECT time_span_seconds FROM burst_groups").Scan(&span); err != nil {
+		t.Fatal(err)
+	}
+	if span != 1.5 {
+		t.Fatalf("time_span_seconds = %v, want 1.5", span)
+	}
+
+	if err := detector.SaveBursts(nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, photos, err := detector.GetBurstStats(); err != nil || n != 0 || photos != 0 {
+		t.Errorf("after empty analysis got %d groups and %d photos, err %v", n, photos, err)
 	}
 }
 
