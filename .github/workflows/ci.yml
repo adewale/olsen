@@ -139,3 +139,9 @@ jobs:
     # Compile and vet them for both bindings.
     - name: Compile LibRaw-tagged tests
       run: make vet-raw
+
+    - name: Decode an uncompressed DNG with both bindings
+      run: |
+        for binding in use_seppedelanghe_libraw use_golibraw; do
+          go test -tags "$binding" -run 'UncompressedDNG' ./internal/indexer
+        done

@@ -15,12 +15,8 @@ import (
 func DecodeRawWithDiag(path string, opts *golibraw.ProcessorOptions) (image.Image, *RawDiag, error) {
 	// Use default options if not provided
 	if opts == nil {
-		opts = &golibraw.ProcessorOptions{
-			UserQual:    3, // AHD demosaicing (highest quality)
-			OutputBps:   8, // 8-bit output
-			OutputColor: golibraw.SRGB,
-			UseCameraWb: true,
-		}
+		defaults := RawOptions()
+		opts = &defaults
 	}
 
 	// Build diagnostics from known configuration

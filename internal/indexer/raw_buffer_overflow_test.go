@@ -138,34 +138,6 @@ func TestBufferOverflowMultipleFiles(t *testing.T) {
 	t.Logf("Results: %d succeeded, %d failed out of %d files", successCount, failCount, len(testFiles))
 }
 
-// TestUncompressedDNGWorksCorrectly verifies that uncompressed DNGs work fine
-// This establishes a baseline that the bug is specific to JPEG-compressed files
-func TestUncompressedDNGWorksCorrectly(t *testing.T) {
-	// Use our test DNG files (which are mostly JPEGs with .dng extension, but good for testing)
-	testFiles, err := filepath.Glob("../../testdata/dng/*.dng")
-	if err != nil || len(testFiles) == 0 {
-		t.Skip("No test files found in testdata/dng")
-	}
-
-	processor := golibraw.NewProcessor(golibraw.ProcessorOptions{
-		UserQual:    3,
-		OutputBps:   8,
-		OutputColor: golibraw.SRGB,
-		UseCameraWb: true,
-	})
-
-	for _, testFile := range testFiles {
-		t.Run(filepath.Base(testFile), func(t *testing.T) {
-			img, _, err := processor.ProcessRaw(testFile)
-			if err != nil {
-				t.Errorf("Uncompressed DNG failed (unexpected): %v", err)
-			} else {
-				t.Logf("✓ Success: %dx%d", img.Bounds().Dx(), img.Bounds().Dy())
-			}
-		})
-	}
-}
-
 // TestCompareLibraries compares behaviour between both libraries
 func TestCompareLibraries(t *testing.T) {
 	testFile := "../../testdata/dng/L1001515.DNG"

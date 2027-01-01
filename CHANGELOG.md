@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Maintenance
 - Updated SQLite, LibRaw bindings, Go image and networking libraries, and CI tools. Builds now require Go 1.26 and a C compiler.
 - Re-indexing preserves photo IDs, tags, and collection memberships. A failed decode or database write leaves the last good entry intact. Thumbnail URLs and ETags distinguish rapid updates.
+- Preserved LibRaw brightness and gamma defaults to avoid black RAW images. Both bindings now decode a real uncompressed DNG in CI.
 - Files larger than 500 MiB skip the in-memory EXIF read.
 - Fixed thumbnail export, incomplete camera metadata, fractional shutter speeds, and the ignored `index --perfstats` flag. Thumbnail export now requires a new output path.
 - `analyze` now saves detected bursts for the explorer and reports the number of groups. Rerunning it refreshes the groups.
