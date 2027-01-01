@@ -20,9 +20,9 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Go
-      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: '1.26'
         check-latest: true
 
     - name: Get dependencies
@@ -43,11 +43,11 @@ jobs:
       run: go vet ./...
 
     - name: Run golangci-lint
-      uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
       with:
-        version: v2.5.0
+        version: v2.16.0
 
-    - name: Run tests (full suite with race detector)
+    - name: Run full suite and short tests with race detector
       run: make test-ci
 
     # The normal suite replays the seed corpus; this bounded run also lets the
@@ -56,7 +56,7 @@ jobs:
       run: make test-fuzz FUZZTIME=10s
 
     - name: Run govulncheck
-      run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
     - name: Build (without RAW support)
       run: make build
@@ -72,6 +72,9 @@ jobs:
         db="$RUNNER_TEMP/smoke.db"
         ./bin/olsen index testdata/photos --db "$db"
         ./bin/olsen verify --db "$db"
+        ./bin/olsen show 1 --db "$db"
+        ./bin/olsen thumbnail 1 --db "$db" -o "$RUNNER_TEMP/thumb.jpg"
+        test -s "$RUNNER_TEMP/thumb.jpg"
         ./bin/olsen stats --db "$db" | tee "$RUNNER_TEMP/stats.txt"
         grep -qx 'Total photos: 4' "$RUNNER_TEMP/stats.txt"
 
@@ -87,9 +90,9 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Go
-      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: '1.26'
         check-latest: true
 
     - name: Build (without RAW support)
@@ -116,9 +119,9 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Set up Go
-      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
-        go-version: '1.25'
+        go-version: '1.26'
         check-latest: true
 
     - name: Install LibRaw

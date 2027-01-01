@@ -20,7 +20,7 @@ A high-performance photo indexing system for DNG (Digital Negative), JPEG, and B
 - ❌ Write EXIF data back to files
 - ❌ Create temporary files in photo directories
 
-All file access uses read-only mode (`O_RDONLY`). Image processing happens entirely in memory. Only the SQLite database is modified.
+All file access uses read-only mode (`O_RDONLY`). Image processing happens entirely in memory. Indexing writes the SQLite catalog. Optional performance reports and quality logs are separate files.
 
 ## Features
 
@@ -39,11 +39,11 @@ All file access uses read-only mode (`O_RDONLY`). Image processing happens entir
 
 Designed for large-scale libraries (100K+ photos) with built-in protections:
 
-- **File Size Limits**: Automatically skips files >500MB to prevent memory exhaustion
+- **File Size Limits**: Files over 500 MiB are indexed with file stats and a hash only, without loading the entire file into memory
 - **Dimension Limits**: Skips images >100 megapixels with metadata-only storage
 - **Disk Space Validation**: Pre-flight check ensures sufficient space before indexing
 - **Per-File Timeout**: 60-second timeout prevents hung workers on corrupted files
-- **Hash-Based Resume**: Re-running index automatically skips already-processed files
+- **Hash-Based Resume**: Re-running index skips unchanged files. A successful update preserves the photo ID, tags and collections. A failed update leaves the previous entry intact.
 - **Graceful Degradation**: Failed files don't block batch processing
 
 **Performance at Scale (100K photos)**:
@@ -117,7 +117,7 @@ Benchmarks on Apple M3 Max:
 
 ## Test Coverage
 
-Comprehensive test suite with 100% passing tests:
+The test suite covers these areas.
 
 - **Color Tests**: RGB/HSL conversion, palette extraction, distance calculations
 - **Thumbnail Tests**: Aspect ratio preservation for landscape, portrait, and square images
@@ -127,17 +127,18 @@ Comprehensive test suite with 100% passing tests:
 
 ### Running Tests
 
-The project uses a two-tier testing strategy:
+SQLite tests and builds require a C compiler and CGO. The standard suite runs without LibRaw.
 
 ```bash
-# Quick tests (no CGO, no database)
+# Run all packages
 make test
 
-# This runs unit tests that don't require SQLite (URL parsing, color classification, etc.)
-# Database-dependent tests are skipped when CGO_ENABLED=0
-```
+# Run the full suite, then the short suite with race detection
+make test-ci
 
-**Note**: Most integration tests require CGO_ENABLED=1 and SQLite. The default `make test` target uses CGO_ENABLED=0 to avoid requiring LibRaw dependencies in CI. Command-line parsing tests and non-database tests run successfully without CGO.
+# Run tests with LibRaw installed
+make test-raw
+```
 
 Run benchmarks:
 ```bash
@@ -226,7 +227,7 @@ See `specs/olsen_specs.md` for full system specification including:
 git clone https://github.com/adewale/olsen.git
 cd olsen
 
-# Build without RAW support (faster, no CGO)
+# Build without RAW support
 make build
 
 # Or build with LibRaw support (requires libraw installed)
@@ -237,9 +238,9 @@ make build-raw
 ```
 
 ### Requirements
-- Go 1.21 or later
+- Go 1.26 or later and a C compiler for CGO
 - SQLite 3 (included via go-sqlite3)
-- For RAW support: libraw library
+- For RAW support, install pkg-config and LibRaw development files
 
 ## Quick Start
 
@@ -262,7 +263,7 @@ make build-raw
 # Start the web explorer
 ./bin/olsen explore --db my-photos.db --addr localhost:8080
 
-# Detect burst sequences
+# Detect burst sequences and refresh the saved groups
 ./bin/olsen analyze --db my-photos.db
 
 # Show database statistics
@@ -271,12 +272,15 @@ make build-raw
 # Show metadata for a specific photo
 ./bin/olsen show 42 --db my-photos.db
 
-# Extract a thumbnail to a file
+# Extract a thumbnail to a new file (existing files are never overwritten)
 ./bin/olsen thumbnail 42 -o thumb.jpg -s 512 --db my-photos.db
 
 # Verify database integrity
 ./bin/olsen verify --db my-photos.db
 ```
+
+Add `--perfstats` to the index command to print timings and save a
+`perfstats_*.json` report in the working directory. Reports include photo paths.
 
 Flags may be placed before or after positional arguments. Run
 `olsen <command> --help` for the full flag list of any command.

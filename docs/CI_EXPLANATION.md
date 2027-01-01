@@ -1,7 +1,9 @@
 # CI Configuration Explained
 
 **Last Updated:** 2025-10-13
-**Status:** Working as designed
+> **Historical configuration.** Current CI uses Go 1.26 with CGO and runs SQLite tests.
+> Test failures fail the build. See [the workflow](../.github/workflows/ci.yml)
+> and [local test instructions](../CONTRIBUTING.md#running-tests).
 
 ---
 

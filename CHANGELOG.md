@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Maintenance
+- Updated SQLite, LibRaw bindings, Go image and networking libraries, and CI tools. Builds now require Go 1.26 and a C compiler.
+- Re-indexing preserves photo IDs, tags, and collection memberships. A failed decode or database write leaves the last good entry intact. Thumbnail URLs and ETags distinguish rapid updates.
+- Files larger than 500 MiB skip the in-memory EXIF read.
+- Fixed thumbnail export, incomplete camera metadata, fractional shutter speeds, and the ignored `index --perfstats` flag. Thumbnail export now requires a new output path.
+- `analyze` now saves detected bursts for the explorer and reports the number of groups. Rerunning it refreshes the groups.
+- Explorer filters reset pagination. Undated photos are accessible through the Unknown year filter, and ascending date order survives page changes.
+- Fixed test targets that disabled SQLite, referenced missing files, or hid failures.
+
 ### Added — testing approach upgrade (from adewale/testing-best-practices)
 - Property-based tests and fuzzing: `FuzzParsePath` (775K+ executions clean) plus URL roundtrip, pHash metric-axiom (with `math/bits` as differential oracle), RGB↔HSL bounds/roundtrip, and chromatic hue-coverage properties
 - `TestFacetClickInvariant`: enforces the state machine's fundamental rule — every facet value with count N returns exactly N photos when clicked — over generated photo corpora and reachable filter states
