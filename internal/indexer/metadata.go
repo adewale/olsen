@@ -26,6 +26,12 @@ func ExtractMetadata(filePath string) (*models.PhotoMetadata, error) {
 		return nil, fmt.Errorf("failed to stat file: %w", err)
 	}
 
+	// The EXIF parser needs an in-memory buffer. Fall back to file metadata
+	// before allocating it for a photo beyond the indexing size limit.
+	if fileInfo.Size() > maxFileSizeBytes {
+		return nil, fmt.Errorf("file size %d exceeds EXIF read limit of %d bytes", fileInfo.Size(), maxFileSizeBytes)
+	}
+
 	// Read file data
 	data := make([]byte, fileInfo.Size())
 	if _, err := file.Read(data); err != nil {

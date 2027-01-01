@@ -7,6 +7,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -96,16 +97,20 @@ func migrate(db *sql.DB) error {
 
 // InsertPhoto inserts a photo and its related data into the database
 func (db *DB) InsertPhoto(photo *models.PhotoMetadata) error {
-	tx, err := db.Begin()
+	return db.SavePhoto(context.Background(), photo, false)
+}
+
+// SavePhoto writes a photo and its derived data in one transaction. On update
+// the existing row keeps its ID, tags, collections and burst references.
+func (db *DB) SavePhoto(ctx context.Context, photo *models.PhotoMetadata, update bool) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // no-op if committed
 
-	// Insert photo record
-	result, err := tx.Exec(`
-		INSERT INTO photos (
-			file_path, file_hash, file_size, last_modified,
+	const columns = `(
+			file_path, file_hash, file_size, last_modified, indexed_at,
 			camera_make, camera_model, lens_make, lens_model,
 			iso, aperture, shutter_speed, exposure_compensation, focal_length, focal_length_35mm,
 			date_taken, date_digitized,
@@ -115,8 +120,9 @@ func (db *DB) InsertPhoto(photo *models.PhotoMetadata) error {
 			flash_fired, white_balance, focus_distance,
 			time_of_day, season, focal_category, shooting_condition,
 			perceptual_hash
-		) VALUES (
-			?, ?, ?, ?,
+		)`
+	const values = `(
+			?, ?, ?, ?, ?,
 			?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
 			?, ?,
@@ -126,8 +132,17 @@ func (db *DB) InsertPhoto(photo *models.PhotoMetadata) error {
 			?, ?, ?,
 			?, ?, ?, ?,
 			?
-		)`,
-		photo.FilePath, photo.FileHash, photo.FileSize, photo.LastModified,
+		)`
+	query := "INSERT INTO photos " + columns + " VALUES " + values + " RETURNING id"
+	if update {
+		// ?1 reuses the first bound parameter (file_path).
+		query = "UPDATE photos SET " + columns + " = " + values +
+			" WHERE file_path = ?1 RETURNING id"
+	}
+
+	var photoID int64
+	err = tx.QueryRowContext(ctx, query,
+		photo.FilePath, photo.FileHash, photo.FileSize, photo.LastModified, time.Now().UTC(),
 		nullString(photo.CameraMake), nullString(photo.CameraModel), nullString(photo.LensMake), nullString(photo.LensModel),
 		nullInt(photo.ISO), nullFloat(photo.Aperture), nullString(photo.ShutterSpeed), nullFloat(photo.ExposureCompensation), nullFloat(photo.FocalLength), nullInt(photo.FocalLength35mm),
 		nullTime(photo.DateTaken), nullTime(photo.DateDigitized),
@@ -137,14 +152,15 @@ func (db *DB) InsertPhoto(photo *models.PhotoMetadata) error {
 		photo.FlashFired, nullString(photo.WhiteBalance), nullFloat(photo.FocusDistance),
 		nullString(photo.TimeOfDay), nullString(photo.Season), nullString(photo.FocalCategory), nullString(photo.ShootingCondition),
 		nullString(photo.PerceptualHash),
-	)
+	).Scan(&photoID)
 	if err != nil {
-		return fmt.Errorf("failed to insert photo: %w", err)
+		return fmt.Errorf("failed to save photo: %w", err)
 	}
 
-	photoID, err := result.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("failed to get photo ID: %w", err)
+	if update {
+		if err := deleteDerivedData(tx, photoID); err != nil {
+			return err
+		}
 	}
 
 	// Insert thumbnails
@@ -190,6 +206,18 @@ func (db *DB) GetPhotoHash(filePath string) (string, error) {
 	return hash, err
 }
 
+func deleteDerivedData(tx *sql.Tx, photoID int64) error {
+	if _, err := tx.Exec("DELETE FROM photo_colors WHERE photo_id = ?", photoID); err != nil {
+		return fmt.Errorf("failed to delete photo colors: %w", err)
+	}
+
+	if _, err := tx.Exec("DELETE FROM thumbnails WHERE photo_id = ?", photoID); err != nil {
+		return fmt.Errorf("failed to delete thumbnails: %w", err)
+	}
+
+	return nil
+}
+
 // DeletePhoto deletes a photo and all related data (thumbnails, colors, etc.) by file path
 func (db *DB) DeletePhoto(filePath string) error {
 	// Start transaction
@@ -200,7 +228,7 @@ func (db *DB) DeletePhoto(filePath string) error {
 	defer func() { _ = tx.Rollback() }() // no-op if committed
 
 	// Get photo ID first
-	var photoID int
+	var photoID int64
 	err = tx.QueryRow("SELECT id FROM photos WHERE file_path = ?", filePath).Scan(&photoID)
 	if err != nil {
 		return fmt.Errorf("failed to get photo ID: %w", err)
@@ -208,12 +236,8 @@ func (db *DB) DeletePhoto(filePath string) error {
 
 	// Delete related records explicitly rather than relying on FK cascades,
 	// so cleanup works even on connections without foreign_keys enabled.
-	if _, err := tx.Exec("DELETE FROM photo_colors WHERE photo_id = ?", photoID); err != nil {
-		return fmt.Errorf("failed to delete photo colors: %w", err)
-	}
-
-	if _, err := tx.Exec("DELETE FROM thumbnails WHERE photo_id = ?", photoID); err != nil {
-		return fmt.Errorf("failed to delete thumbnails: %w", err)
+	if err := deleteDerivedData(tx, photoID); err != nil {
+		return err
 	}
 
 	if _, err := tx.Exec("DELETE FROM photos WHERE id = ?", photoID); err != nil {

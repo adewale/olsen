@@ -81,12 +81,12 @@
 ## processFile() Detailed Flow
 
 ```
-                    processFile(path)
+                processFile(ctx, path)
                           │
                           ▼
               ┌───────────────────────┐
-              │ Already indexed?      │
-              │ (check database)      │
+              │ Step 1: Hash file     │
+              │ Same hash at path?    │
               └───────┬───────────────┘
                       │
               ┌───────┴────────┐
@@ -98,33 +98,23 @@
                                │
                                ▼
               ┌────────────────────────────┐
-              │ Step 1: Extract EXIF       │
-              │ • Open file                │
-              │ • Parse EXIF data          │
-              │ • Populate PhotoMetadata   │
+              │ Step 2: Read metadata      │
+              │ • Check file size          │
+              │ • Parse EXIF if available  │
+              │ • Fall back to file stats  │
               └────────┬───────────────────┘
                        │
-                  Success?
+                   Oversized?
                        │
               ┌────────┴────────┐
               │                 │
-             NO                YES
+             YES               NO
               │                 │
               ▼                 │
-      ┌──────────────┐          │
-      │ Log error    │          │
-      │ Return error │          │
-      └──────────────┘          │
+      Save metadata only        │
+      (go to step 8)            │
                                 │
                                 ▼
-              ┌────────────────────────────┐
-              │ Step 2: Calculate Hash     │
-              │ • Read file bytes          │
-              │ • Compute SHA-256          │
-              │ • Store in metadata        │
-              └────────┬───────────────────┘
-                       │
-                       ▼
               ┌────────────────────────────┐
               │ Step 3: Decode Image       │
               │ • Open file                │
@@ -185,11 +175,11 @@
                        │
                        ▼
               ┌────────────────────────────┐
-              │ Step 8: Database Insert    │
+              │ Step 8: Database write     │
               │ • BEGIN TRANSACTION        │
-              │ • INSERT INTO photos       │
-              │ • INSERT INTO thumbnails×4 │
-              │ • INSERT INTO photo_colors×5│
+              │ • INSERT or UPDATE photo   │
+              │ • Replace thumbnails       │
+              │ • Replace photo colors     │
               │ • COMMIT                   │
               └────────┬───────────────────┘
                        │
@@ -471,8 +461,10 @@
 
 ## Database Transaction Flow
 
+Updating a photo keeps its ID, tags, and collection memberships. If processing or the transaction fails, the previous photo, thumbnails, and colors remain available. Metadata-only writes skip the thumbnail and color inserts.
+
 ```
-                  db.InsertPhoto(metadata)
+             db.SavePhoto(ctx, metadata, exists)
                           │
                           ▼
               ┌───────────────────────┐
@@ -481,9 +473,10 @@
                       │
                       ▼
               ┌───────────────────────┐
-              │ INSERT INTO photos    │
-              │ • 50+ fields          │
-              │ • Returns photo_id    │
+              │ INSERT or UPDATE      │
+              │ • Keep photo ID       │
+              │ • Clear old previews  │
+              │   and colors          │
               └───────┬───────────────┘
                       │
                   Success?
@@ -501,7 +494,7 @@
                              ▼
               ┌───────────────────────┐
               │ INSERT INTO thumbnails│
-              │ • 4 rows (sizes)      │
+              │ • Up to 4 sizes       │
               │ • photo_id (FK)       │
               │ • BLOB data           │
               └───────┬───────────────┘
@@ -522,7 +515,7 @@
               ┌───────────────────────┐
               │ INSERT INTO           │
               │ photo_colors          │
-              │ • 5 rows (colors)     │
+              │ • Up to 5 colors      │
               │ • photo_id (FK)       │
               │ • RGB + HSL values    │
               └───────┬───────────────┘

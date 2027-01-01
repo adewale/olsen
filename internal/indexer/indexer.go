@@ -32,7 +32,7 @@ import (
 // Processing limits to prevent resource exhaustion
 const (
 	maxImagePixels         = 100_000_000       // 100 megapixels
-	maxFileSizeBytes       = 500 * 1024 * 1024 // 500 MB
+	maxFileSizeBytes       = 500 * 1024 * 1024 // 500 MiB
 	fileProcessingTimeout  = 60 * time.Second  // Timeout per file
 	estimatedBytesPerPhoto = 250 * 1024        // 250KB estimate for database (metadata + thumbnails + colors)
 )
@@ -236,13 +236,17 @@ func (e *Engine) worker(ctx context.Context, id int, workChan <-chan string, wg 
 			if e.perfTracking {
 				perfStats.Error = err.Error()
 				e.perfStats = append(e.perfStats, perfStats)
+				e.perfSummary.TotalPhotos++
 				e.perfSummary.FailedPhotos++
 			}
 		} else {
-			// Skipped files are counted in FilesSkipped (inside processFile),
-			// not double-counted as processed.
-			if !perfStats.WasSkipped {
+			if perfStats.WasSkipped {
+				e.stats.FilesSkipped++
+			} else {
 				e.stats.FilesProcessed++
+			}
+			if perfStats.WasUpdated {
+				e.stats.FilesUpdated++
 			}
 			if e.perfTracking {
 				e.perfStats = append(e.perfStats, perfStats)
@@ -343,23 +347,12 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 
 		if existingHash == currentHash {
 			// File unchanged, skip
-			e.mu.Lock()
-			e.stats.FilesSkipped++
-			e.mu.Unlock()
 			perf.WasSkipped = true
 			perf.TotalTime = time.Since(startTime)
 			return perf, nil
 		}
 
-		// File has been modified, delete the old entry and re-index
 		log.Printf("File modified, re-indexing: %s", filePath)
-		if err := e.db.DeletePhoto(filePath); err != nil {
-			return perf, fmt.Errorf("failed to delete old photo entry: %w", err)
-		}
-		e.mu.Lock()
-		e.stats.FilesUpdated++
-		e.mu.Unlock()
-		perf.WasUpdated = true
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -397,19 +390,27 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 	metadata.FileHash = currentHash
 	perf.MetadataTime = time.Since(metadataStart)
 
+	// Use the same atomic write for metadata-only and fully decoded photos.
+	// Leave the old entry available until processing and the write succeed.
+	save := func() (models.PerfStats, error) {
+		dbStart := time.Now()
+		if err := e.db.SavePhoto(ctx, metadata, exists); err != nil {
+			return perf, fmt.Errorf("failed to save photo: %w", err)
+		}
+		perf.WasUpdated = exists
+		perf.DatabaseTime = time.Since(dbStart)
+		perf.TotalTime = time.Since(startTime)
+		return perf, nil
+	}
+
 	// Check file size limits before decoding
 	if metadata.FileSize > maxFileSizeBytes {
-		log.Printf("⚠️  Skipping oversized file: %s (%.1f MB exceeds %.1f MB limit)",
+		log.Printf("⚠️  Indexing file stats and hash only for %s (%.1f MiB exceeds %.1f MiB limit)",
 			filepath.Base(filePath),
 			float64(metadata.FileSize)/1024/1024,
 			float64(maxFileSizeBytes)/1024/1024)
 
-		// Store metadata-only, no thumbnails
-		if err := e.db.InsertPhoto(metadata); err != nil {
-			return perf, fmt.Errorf("failed to insert photo metadata: %w", err)
-		}
-		perf.TotalTime = time.Since(startTime)
-		return perf, nil
+		return save()
 	}
 
 	// Check image dimensions if available (after EXIF extraction)
@@ -422,12 +423,7 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 				float64(pixels)/1_000_000,
 				float64(maxImagePixels)/1_000_000)
 
-			// Store metadata-only, no thumbnails
-			if err := e.db.InsertPhoto(metadata); err != nil {
-				return perf, fmt.Errorf("failed to insert photo metadata: %w", err)
-			}
-			perf.TotalTime = time.Since(startTime)
-			return perf, nil
+			return save()
 		}
 	}
 
@@ -476,12 +472,7 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 					float64(pixels)/1_000_000,
 					float64(maxImagePixels)/1_000_000)
 
-				// Store metadata-only, no thumbnails
-				if err := e.db.InsertPhoto(metadata); err != nil {
-					return perf, fmt.Errorf("failed to insert photo metadata: %w", err)
-				}
-				perf.TotalTime = time.Since(startTime)
-				return perf, nil
+				return save()
 			}
 		}
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -496,14 +487,7 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 				log.Printf("RAW file %s indexed with metadata only (no thumbnail)", filepath.Base(filePath))
 				perf.ImageDecodeTime = time.Since(decodeStart)
 
-				// Store metadata without thumbnails/colours
-				dbStart := time.Now()
-				if err := e.db.InsertPhoto(metadata); err != nil {
-					return perf, fmt.Errorf("failed to insert photo: %w", err)
-				}
-				perf.DatabaseTime = time.Since(dbStart)
-				perf.TotalTime = time.Since(startTime)
-				return perf, nil
+				return save()
 			}
 			return perf, fmt.Errorf("failed to decode image: %w", decodeErr)
 		}
@@ -627,21 +611,7 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 	InferMetadata(metadata)
 	perf.InferenceTime = time.Since(inferStart)
 
-	// Last boundary check before the write: a timed-out file must not be
-	// inserted after it was already reported as failed.
-	if err := ctx.Err(); err != nil {
-		return perf, err
-	}
-
-	// Store in database
-	dbStart := time.Now()
-	if err := e.db.InsertPhoto(metadata); err != nil {
-		return perf, fmt.Errorf("failed to insert photo: %w", err)
-	}
-	perf.DatabaseTime = time.Since(dbStart)
-
-	perf.TotalTime = time.Since(startTime)
-	return perf, nil
+	return save()
 }
 
 // findDNGFiles recursively finds all supported image files in a directory
