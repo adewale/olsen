@@ -6,17 +6,17 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/adewale/olsen/internal/database"
+	"github.com/adewale/olsen/internal/query"
 	"github.com/adewale/olsen/pkg/models"
 )
 
 // Repository provides query methods for the explorer
 type Repository struct {
-	db *database.DB
+	db query.Reader
 }
 
 // NewRepository creates a new repository
-func NewRepository(db *database.DB) *Repository {
+func NewRepository(db query.Reader) *Repository {
 	return &Repository{db: db}
 }
 
@@ -192,7 +192,7 @@ func (r *Repository) GetRecentPhotos(limit int) ([]PhotoCard, error) {
 		photos = append(photos, p)
 	}
 
-	return photos, nil
+	return photos, rows.Err()
 }
 
 // GetPhotoByID returns detailed photo information
@@ -548,61 +548,38 @@ func (r *Repository) GetYears() ([]YearInfo, error) {
 	return years, nil
 }
 
-// GetCameras returns all camera makes with models
+// GetCameras obtains makes, models and counts in one statement. Querying
+// models inside a makes cursor would wait forever on a one-connection pool.
 func (r *Repository) GetCameras() ([]CameraMakeInfo, error) {
-	// Get all makes
-	makeRows, err := r.db.Query(`
-		SELECT camera_make, COUNT(*) as count
-		FROM photos
-		WHERE camera_make != ''
-		GROUP BY camera_make
-		ORDER BY camera_make
+	rows, err := r.db.Query(`
+		SELECT camera_make, camera_model, COUNT(*) AS count
+		FROM photos WHERE camera_make != ''
+		GROUP BY camera_make, camera_model
+		ORDER BY camera_make, count DESC, camera_model
 	`)
 	if err != nil {
 		return nil, err
 	}
-	defer makeRows.Close()
+	defer rows.Close()
 
 	var makes []CameraMakeInfo
-	for makeRows.Next() {
-		var make CameraMakeInfo
-		if err := makeRows.Scan(&make.Make, &make.TotalCount); err != nil {
-			return nil, fmt.Errorf("failed to scan camera make: %w", err)
+	for rows.Next() {
+		var makeName string
+		var model sql.NullString
+		var count int
+		if err := rows.Scan(&makeName, &model, &count); err != nil {
+			return nil, fmt.Errorf("failed to scan camera: %w", err)
 		}
-
-		// Get models for this make
-		modelRows, err := r.db.Query(`
-			SELECT camera_model, COUNT(*) as count
-			FROM photos
-			WHERE camera_make = ? AND camera_model != ''
-			GROUP BY camera_model
-			ORDER BY count DESC
-		`, make.Make)
-		if err != nil {
-			return nil, fmt.Errorf("failed to query camera models: %w", err)
+		if len(makes) == 0 || makes[len(makes)-1].Make != makeName {
+			makes = append(makes, CameraMakeInfo{Make: makeName})
 		}
-
-		for modelRows.Next() {
-			var model CameraModelInfo
-			if err := modelRows.Scan(&model.Model, &model.Count); err != nil {
-				_ = modelRows.Close()
-				return nil, fmt.Errorf("failed to scan camera model: %w", err)
-			}
-			make.Models = append(make.Models, model)
+		current := &makes[len(makes)-1]
+		current.TotalCount += count
+		if model.String != "" {
+			current.Models = append(current.Models, CameraModelInfo{Model: model.String, Count: count})
 		}
-		if err := modelRows.Err(); err != nil {
-			_ = modelRows.Close()
-			return nil, fmt.Errorf("failed to read camera models: %w", err)
-		}
-		_ = modelRows.Close()
-
-		makes = append(makes, make)
 	}
-	if err := makeRows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read camera makes: %w", err)
-	}
-
-	return makes, nil
+	return makes, rows.Err()
 }
 
 // GetLenses returns all lenses with counts

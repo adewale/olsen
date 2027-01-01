@@ -155,7 +155,7 @@ func (e *Engine) computeCameraFacet(params QueryParams) (*Facet, error) {
 		Name:   "camera",
 		Label:  "Camera",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeLensFacet computes lens facet
@@ -220,7 +220,7 @@ func (e *Engine) computeLensFacet(params QueryParams) (*Facet, error) {
 		Name:   "lens",
 		Label:  "Lens",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeYearFacet computes year facet
@@ -273,10 +273,7 @@ func (e *Engine) computeYearFacet(params QueryParams) (*Facet, error) {
 		label := year
 
 		if year == "unknown" {
-			// Check if filtering by unknown year (Year = nil or negative value as marker)
-			if params.Year != nil && *params.Year == -1 {
-				selected = true
-			}
+			selected = params.Year != nil && *params.Year == UnknownYear
 			label = "Unknown"
 		} else {
 			// Check if this year is selected
@@ -297,13 +294,13 @@ func (e *Engine) computeYearFacet(params QueryParams) (*Facet, error) {
 		Name:   "year",
 		Label:  "Year",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeMonthFacet computes month facet (only shown when year is selected)
 func (e *Engine) computeMonthFacet(params QueryParams) (*Facet, error) {
-	// Only show month facet if year is selected
-	if params.Year == nil {
+	// Photos without a date have no month to group by.
+	if params.Year == nil || *params.Year == UnknownYear {
 		return &Facet{
 			Name:   "month",
 			Label:  "Month",
@@ -376,7 +373,7 @@ func (e *Engine) computeMonthFacet(params QueryParams) (*Facet, error) {
 		Name:   "month",
 		Label:  "Month",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeTimeOfDayFacet computes time of day facet
@@ -448,7 +445,7 @@ func (e *Engine) computeTimeOfDayFacet(params QueryParams) (*Facet, error) {
 		Name:   "time_of_day",
 		Label:  "Time of Day",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeSeasonFacet computes season facet
@@ -520,7 +517,7 @@ func (e *Engine) computeSeasonFacet(params QueryParams) (*Facet, error) {
 		Name:   "season",
 		Label:  "Season",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeFocalCategoryFacet computes focal length category facet
@@ -591,7 +588,7 @@ func (e *Engine) computeFocalCategoryFacet(params QueryParams) (*Facet, error) {
 		Name:   "focal_category",
 		Label:  "Focal Length",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeShootingConditionFacet computes shooting condition facet
@@ -662,7 +659,7 @@ func (e *Engine) computeShootingConditionFacet(params QueryParams) (*Facet, erro
 		Name:   "shooting_condition",
 		Label:  "Lighting",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeBurstFacet computes burst facet
@@ -726,7 +723,7 @@ func (e *Engine) computeBurstFacet(params QueryParams) (*Facet, error) {
 		Name:   "in_burst",
 		Label:  "Burst",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }
 
 // computeColourFacet computes colour name facet
@@ -790,5 +787,5 @@ func (e *Engine) computeColourFacet(params QueryParams) (*Facet, error) {
 		Name:   "color",
 		Label:  "Colour",
 		Values: values,
-	}, nil
+	}, rows.Err()
 }

@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 )
 
 // version is overridden at build time via:
@@ -90,7 +91,7 @@ func printUsage() {
 	fmt.Println("Commands:")
 	fmt.Println("  index      Index photos from a directory")
 	fmt.Println("  explore    Start web interface to browse photos")
-	fmt.Println("  analyze    Detect bursts and duplicates")
+	fmt.Println("  analyze    Detect burst sequences")
 	fmt.Println("  stats      Display database statistics")
 	fmt.Println("  show       Show metadata for a specific photo")
 	fmt.Println("  thumbnail  Extract thumbnail from a photo")
@@ -105,7 +106,7 @@ func handleIndex() error {
 	fs := flag.NewFlagSet("index", flag.ExitOnError)
 	db := fs.String("db", "photos.db", "Database file path")
 	workers := fs.Int("w", 4, "Number of worker threads")
-	perfstats := fs.Bool("perfstats", false, "Enable performance statistics")
+	perfstats := fs.Bool("perfstats", false, "Print performance statistics and write perfstats_*.json in the current directory")
 
 	fs.Usage = func() {
 		fmt.Println("Usage: olsen index <directory> [options]")
@@ -159,7 +160,7 @@ func handleAnalyze() error {
 	fs.Usage = func() {
 		fmt.Println("Usage: olsen analyze [options]")
 		fmt.Println("")
-		fmt.Println("Detect bursts and duplicates in indexed photos.")
+		fmt.Println("Detect burst sequences in indexed photos.")
 		fmt.Println("")
 		fmt.Println("Options:")
 		fs.PrintDefaults()
@@ -215,8 +216,8 @@ func handleShow() error {
 		return fmt.Errorf("photo ID is required")
 	}
 
-	var photoID int
-	if _, err := fmt.Sscanf(positional[0], "%d", &photoID); err != nil {
+	photoID, err := strconv.Atoi(positional[0])
+	if err != nil || photoID <= 0 {
 		return fmt.Errorf("invalid photo ID: %s", positional[0])
 	}
 
@@ -226,7 +227,7 @@ func handleShow() error {
 func handleThumbnail() error {
 	fs := flag.NewFlagSet("thumbnail", flag.ExitOnError)
 	db := fs.String("db", "photos.db", "Database file path")
-	output := fs.String("o", "thumbnail.jpg", "Output file path")
+	output := fs.String("o", "thumbnail.jpg", "Output file path (must not exist)")
 	size := fs.Int("s", 512, "Thumbnail size (64, 256, 512, or 1024)")
 
 	fs.Usage = func() {
@@ -248,8 +249,8 @@ func handleThumbnail() error {
 		return fmt.Errorf("photo ID is required")
 	}
 
-	var photoID int
-	if _, err := fmt.Sscanf(positional[0], "%d", &photoID); err != nil {
+	photoID, err := strconv.Atoi(positional[0])
+	if err != nil || photoID <= 0 {
 		return fmt.Errorf("invalid photo ID: %s", positional[0])
 	}
 

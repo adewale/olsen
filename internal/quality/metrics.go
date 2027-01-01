@@ -142,6 +142,11 @@ func ComputeSharpness(img image.Image) float64 {
 	width := bounds.Dx()
 	height := bounds.Dy()
 
+	// A three-pixel kernel needs at least one interior pixel.
+	if width < 3 || height < 3 {
+		return 0
+	}
+
 	// Convert to grayscale first
 	gray := image.NewGray(bounds)
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {

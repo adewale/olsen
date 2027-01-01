@@ -391,54 +391,92 @@ func BenchmarkIntegrationIndexing(b *testing.B) {
 	}
 }
 
-// TestReIndexModifiedFile verifies that a file whose content changes is
-// deleted and re-indexed. Regression test: DeletePhoto used to reference a
-// non-existent table, so every modified file failed to re-index forever.
+// TestReIndexModifiedFile exercises a failed decode, a failed write, and a
+// successful retry. The last good catalog entry must survive both failures.
 func TestReIndexModifiedFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	photoPath := filepath.Join(tmpDir, "photo.jpg")
-	createTestJPEGWithEXIF(t, photoPath)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "photo.jpg")
+	createTestJPEGWithEXIF(t, path)
 
-	tmpDB := filepath.Join(tmpDir, "test.db")
-	db, err := database.Open(tmpDB)
+	db, err := database.Open(":memory:")
 	if err != nil {
-		t.Fatalf("Failed to open database: %v", err)
+		t.Fatal(err)
 	}
 	defer db.Close()
 
-	// First pass indexes the photo
-	engine1 := NewEngine(db, 1)
-	if err := engine1.IndexDirectory(tmpDir); err != nil {
-		t.Fatalf("First indexing failed: %v", err)
+	index := func(processed, updated, failed int) {
+		t.Helper()
+		engine := NewEngine(db, 1)
+		defer engine.Close()
+		if err := engine.IndexDirectory(dir); err != nil {
+			t.Fatal(err)
+		}
+		stats := engine.GetStats()
+		if stats.FilesProcessed != processed || stats.FilesUpdated != updated || stats.FilesFailed != failed {
+			t.Fatalf("processed/updated/failed = %d/%d/%d, want %d/%d/%d",
+				stats.FilesProcessed, stats.FilesUpdated, stats.FilesFailed, processed, updated, failed)
+		}
 	}
-	if stats := engine1.GetStats(); stats.FilesProcessed != 1 {
-		t.Fatalf("First pass: processed %d, want 1", stats.FilesProcessed)
-	}
-
-	// Modify the file content so its hash changes
-	writeModifiedTestJPEG(t, photoPath)
-
-	// Second pass must detect the change, delete the old row, and re-index
-	engine2 := NewEngine(db, 1)
-	if err := engine2.IndexDirectory(tmpDir); err != nil {
-		t.Fatalf("Re-indexing failed: %v", err)
-	}
-
-	stats := engine2.GetStats()
-	if stats.FilesFailed != 0 {
-		t.Errorf("Re-indexing failed for %d files, want 0", stats.FilesFailed)
-	}
-	if stats.FilesUpdated != 1 {
-		t.Errorf("FilesUpdated = %d, want 1", stats.FilesUpdated)
+	index(1, 0, 0)
+	if _, err := db.Exec(`
+		INSERT INTO tags (name) VALUES ('favorite');
+		INSERT INTO photo_tags (photo_id, tag_id) SELECT photos.id, tags.id FROM photos, tags;
+	`); err != nil {
+		t.Fatal(err)
 	}
 
-	// Exactly one photo row should remain
-	count, err := db.GetPhotoCount()
-	if err != nil {
-		t.Fatalf("GetPhotoCount failed: %v", err)
+	// Joining the tag and generated data also checks that neither relationship
+	// is lost on rollback, and that the tag survives successful replacement.
+	snapshot := func() (string, []byte) {
+		t.Helper()
+		var hash string
+		var thumb []byte
+		if err := db.QueryRow(`
+			SELECT p.file_hash, t.data FROM photos p
+			JOIN photo_tags pt ON pt.photo_id = p.id
+			JOIN thumbnails t ON t.photo_id = p.id
+			JOIN photo_colors c ON c.photo_id = p.id
+			WHERE p.file_path = ? ORDER BY t.size LIMIT 1
+		`, path).Scan(&hash, &thumb); err != nil {
+			t.Fatal(err)
+		}
+		return hash, thumb
 	}
-	if count != 1 {
-		t.Errorf("Photo count = %d, want 1", count)
+	oldHash, oldThumb := snapshot()
+	checkOriginal := func() {
+		t.Helper()
+		hash, thumb := snapshot()
+		if hash != oldHash || !bytes.Equal(thumb, oldThumb) {
+			t.Fatal("failed re-index changed the catalog entry")
+		}
+	}
+
+	if err := os.WriteFile(path, []byte("broken JPEG"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	index(0, 0, 1)
+	checkOriginal()
+
+	writeModifiedTestJPEG(t, path)
+	if _, err := db.Exec(`
+		CREATE TRIGGER fail_thumbnail BEFORE INSERT ON thumbnails
+		BEGIN SELECT RAISE(ABORT, 'test write failure'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	index(0, 0, 1)
+	checkOriginal()
+
+	if _, err := db.Exec("DROP TRIGGER fail_thumbnail"); err != nil {
+		t.Fatal(err)
+	}
+	index(1, 1, 0)
+	hash, thumb := snapshot()
+	if hash == oldHash || bytes.Equal(thumb, oldThumb) {
+		t.Error("successful re-index did not refresh the photo and thumbnail")
+	}
+	if count, err := db.GetPhotoCount(); err != nil || count != 1 {
+		t.Errorf("GetPhotoCount() = %d, %v, want 1, nil", count, err)
 	}
 }
 

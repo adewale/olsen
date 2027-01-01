@@ -429,7 +429,7 @@ User Query
 
 | Component | Technology | Purpose |
 |-----------|-----------|---------|
-| Language | Go 1.25+ | Performance, concurrency |
+| Language | Go 1.26+ | Performance, concurrency |
 | Database | SQLite 3 | Embedded, portable |
 | Image Processing | Go stdlib + nfnt/resize | Decoding, resizing |
 | Color Extraction | palettor | K-means clustering |

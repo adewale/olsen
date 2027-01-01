@@ -13,13 +13,20 @@ import (
 	"time"
 )
 
+// Reader is the read-only subset shared by *sql.DB and *sql.Tx.
+// Pass a transaction when several statements must see the same snapshot.
+type Reader interface {
+	Query(string, ...any) (*sql.Rows, error)
+	QueryRow(string, ...any) *sql.Row
+}
+
 // Engine handles query execution
 type Engine struct {
-	db *sql.DB
+	db Reader
 }
 
 // NewEngine creates a new query engine
-func NewEngine(db *sql.DB) *Engine {
+func NewEngine(db Reader) *Engine {
 	return &Engine{db: db}
 }
 
@@ -36,7 +43,6 @@ func (e *Engine) Query(params QueryParams) (*QueryResult, error) {
 	}
 	if params.SortBy == "" {
 		params.SortBy = "date_taken"
-		params.SortOrder = "desc"
 	}
 
 	// Build query
@@ -67,6 +73,9 @@ func (e *Engine) Query(params QueryParams) (*QueryResult, error) {
 		photos = append(photos, photo)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read results: %w", err)
+	}
 	queryTime := time.Since(startTime).Milliseconds()
 
 	return &QueryResult{
@@ -133,7 +142,7 @@ func (e *Engine) buildWhereClause(params QueryParams) ([]string, []interface{}) 
 
 	// Temporal filters
 	if params.Year != nil {
-		if *params.Year == -1 {
+		if *params.Year == UnknownYear {
 			// Filter for photos without dates (unknown year)
 			where = append(where, "p.date_taken IS NULL")
 		} else {

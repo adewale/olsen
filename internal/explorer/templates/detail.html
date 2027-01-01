@@ -274,11 +274,15 @@
             <tr class="detail-metadata-row">
                 <td class="detail-metadata-label">Date</td>
                 <td class="detail-metadata-value">
+                    {{if .Photo.DateTaken.IsZero}}
+                    <a href="/photos?year=unknown" class="detail-metadata-link">Unknown date</a>
+                    {{else}}
                     <a href="/photos?year={{.Photo.DateTaken.Year}}&amp;month={{printf "%d" .Photo.DateTaken.Month}}&amp;day={{.Photo.DateTaken.Day}}"
                        class="detail-metadata-link"
                        title="Show photos from this day">
                         {{.Photo.DateTaken.Format "January 2, 2006 at 3:04 PM"}}
                     </a>
+                    {{end}}
                 </td>
             </tr>
             <tr class="detail-metadata-row">

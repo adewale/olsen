@@ -29,30 +29,10 @@ func PrintPerfStats(summary models.PerfSummary, detailed []models.PerfStats) {
 	fmt.Printf("  Throughput:        %.2f MB/s\n", summary.AvgThroughputMBps)
 	fmt.Println()
 
-	// Average timings per photo
-	fmt.Println("AVERAGE TIMINGS PER PHOTO (processed only):")
-	fmt.Printf("  Total:             %8.2f ms  (100.00%%)\n", summary.AvgTotalMs)
-	fmt.Printf("  Hash:              %8.2f ms  (%6.2f%%)\n", summary.AvgHashMs, summary.AvgHashMs/summary.AvgTotalMs*100)
-	fmt.Printf("  Metadata:          %8.2f ms  (%6.2f%%)\n", summary.AvgMetadataMs, summary.AvgMetadataMs/summary.AvgTotalMs*100)
-	fmt.Printf("  Image Decode:      %8.2f ms  (%6.2f%%)\n", summary.AvgImageDecodeMs, summary.AvgImageDecodeMs/summary.AvgTotalMs*100)
-	fmt.Printf("  Thumbnails:        %8.2f ms  (%6.2f%%)\n", summary.AvgThumbnailMs, summary.AvgThumbnailMs/summary.AvgTotalMs*100)
-	fmt.Printf("  Color Extraction:  %8.2f ms  (%6.2f%%)\n", summary.AvgColorMs, summary.AvgColorMs/summary.AvgTotalMs*100)
-	fmt.Printf("  Perceptual Hash:   %8.2f ms  (%6.2f%%)\n", summary.AvgPerceptualHashMs, summary.AvgPerceptualHashMs/summary.AvgTotalMs*100)
-	fmt.Printf("  Inference:         %8.2f ms  (%6.2f%%)\n", summary.AvgInferenceMs, summary.AvgInferenceMs/summary.AvgTotalMs*100)
-	fmt.Printf("  Database:          %8.2f ms  (%6.2f%%)\n", summary.AvgDatabaseMs, summary.AvgDatabaseMs/summary.AvgTotalMs*100)
-	fmt.Println()
-
-	// Pipeline breakdown visualization
-	fmt.Println("PIPELINE BREAKDOWN (by time %):")
-	printBar("Hash", summary.AvgHashMs, summary.AvgTotalMs)
-	printBar("Metadata", summary.AvgMetadataMs, summary.AvgTotalMs)
-	printBar("Decode", summary.AvgImageDecodeMs, summary.AvgTotalMs)
-	printBar("Thumbnails", summary.AvgThumbnailMs, summary.AvgTotalMs)
-	printBar("Color", summary.AvgColorMs, summary.AvgTotalMs)
-	printBar("PHash", summary.AvgPerceptualHashMs, summary.AvgTotalMs)
-	printBar("Inference", summary.AvgInferenceMs, summary.AvgTotalMs)
-	printBar("Database", summary.AvgDatabaseMs, summary.AvgTotalMs)
-	fmt.Println()
+	// Empty, fully skipped and failed runs have no timings to divide by.
+	if summary.AvgTotalMs > 0 {
+		printTimings(summary)
+	}
 
 	// Top 10 slowest files
 	if len(detailed) > 0 {
@@ -116,6 +96,33 @@ func PrintPerfStats(summary models.PerfSummary, detailed []models.PerfStats) {
 	fmt.Println()
 }
 
+func printTimings(summary models.PerfSummary) {
+	// Average timings per photo
+	fmt.Println("AVERAGE TIMINGS PER PHOTO (processed only):")
+	fmt.Printf("  Total:             %8.2f ms  (100.00%%)\n", summary.AvgTotalMs)
+	fmt.Printf("  Hash:              %8.2f ms  (%6.2f%%)\n", summary.AvgHashMs, summary.AvgHashMs/summary.AvgTotalMs*100)
+	fmt.Printf("  Metadata:          %8.2f ms  (%6.2f%%)\n", summary.AvgMetadataMs, summary.AvgMetadataMs/summary.AvgTotalMs*100)
+	fmt.Printf("  Image Decode:      %8.2f ms  (%6.2f%%)\n", summary.AvgImageDecodeMs, summary.AvgImageDecodeMs/summary.AvgTotalMs*100)
+	fmt.Printf("  Thumbnails:        %8.2f ms  (%6.2f%%)\n", summary.AvgThumbnailMs, summary.AvgThumbnailMs/summary.AvgTotalMs*100)
+	fmt.Printf("  Color Extraction:  %8.2f ms  (%6.2f%%)\n", summary.AvgColorMs, summary.AvgColorMs/summary.AvgTotalMs*100)
+	fmt.Printf("  Perceptual Hash:   %8.2f ms  (%6.2f%%)\n", summary.AvgPerceptualHashMs, summary.AvgPerceptualHashMs/summary.AvgTotalMs*100)
+	fmt.Printf("  Inference:         %8.2f ms  (%6.2f%%)\n", summary.AvgInferenceMs, summary.AvgInferenceMs/summary.AvgTotalMs*100)
+	fmt.Printf("  Database:          %8.2f ms  (%6.2f%%)\n", summary.AvgDatabaseMs, summary.AvgDatabaseMs/summary.AvgTotalMs*100)
+	fmt.Println()
+
+	// Pipeline breakdown visualization
+	fmt.Println("PIPELINE BREAKDOWN (by time %):")
+	printBar("Hash", summary.AvgHashMs, summary.AvgTotalMs)
+	printBar("Metadata", summary.AvgMetadataMs, summary.AvgTotalMs)
+	printBar("Decode", summary.AvgImageDecodeMs, summary.AvgTotalMs)
+	printBar("Thumbnails", summary.AvgThumbnailMs, summary.AvgTotalMs)
+	printBar("Color", summary.AvgColorMs, summary.AvgTotalMs)
+	printBar("PHash", summary.AvgPerceptualHashMs, summary.AvgTotalMs)
+	printBar("Inference", summary.AvgInferenceMs, summary.AvgTotalMs)
+	printBar("Database", summary.AvgDatabaseMs, summary.AvgTotalMs)
+	fmt.Println()
+}
+
 // printBar prints a horizontal bar chart
 func printBar(label string, value, total float64) {
 	percentage := value / total * 100
@@ -148,7 +155,7 @@ func ExportPerfStatsJSON(filename string, summary models.PerfSummary, detailed [
 		return fmt.Errorf("failed to marshal JSON: %w", err)
 	}
 
-	if err := os.WriteFile(filename, jsonData, 0644); err != nil {
+	if err := os.WriteFile(filename, jsonData, 0600); err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 

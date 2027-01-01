@@ -20,7 +20,9 @@ A high-performance photo indexing system for DNG (Digital Negative), JPEG, and B
 - ❌ Write EXIF data back to files
 - ❌ Create temporary files in photo directories
 
-All file access uses read-only mode (`O_RDONLY`). Image processing happens entirely in memory. Only the SQLite database is modified.
+Olsen opens original photos read-only. Hashing, metadata extraction and image decoding use a consistent snapshot. Both LibRaw bindings require a path, so RAW decoding briefly creates a private copy in the system temporary directory and removes it after decoding. Keep the temporary directory outside the photo tree and allow space for one copy per active RAW worker.
+
+Indexing writes the SQLite catalog. Optional performance reports, quality logs and QA samples are separate files.
 
 ## Features
 
@@ -39,12 +41,12 @@ All file access uses read-only mode (`O_RDONLY`). Image processing happens entir
 
 Designed for large-scale libraries (100K+ photos) with built-in protections:
 
-- **File Size Limits**: Automatically skips files >500MB to prevent memory exhaustion
+- **File Size Limits**: Files over 500 MiB are indexed with file stats and a hash only, without loading the entire file into memory
 - **Dimension Limits**: Skips images >100 megapixels with metadata-only storage
 - **Disk Space Validation**: Pre-flight check ensures sufficient space before indexing
-- **Per-File Timeout**: 60-second timeout prevents hung workers on corrupted files
-- **Hash-Based Resume**: Re-running index automatically skips already-processed files
-- **Graceful Degradation**: Failed files don't block batch processing
+- **Per-file deadline** requests cancellation after 60 seconds. A running decoder or commit may take longer. Olsen waits for the actual outcome before closing logs or returning.
+- **Resume** skips unchanged files with complete previews and intentional size-limit omissions. A RAW-enabled build retries missing previews left by a standard build. Updates preserve IDs, tags and collections. A conflicting write or source replacement triggers a fresh read, up to three attempts.
+- **Batch status** lets other photos continue after a file fails. The CLI returns 1 on interruption or when every file fails, including with `--perfstats`. Empty and partially successful batches return 0 if no other error occurs. Check the Failed count for individual errors.
 
 **Performance at Scale (100K photos)**:
 - Initial indexing: 1.5-2 hours
@@ -117,7 +119,7 @@ Benchmarks on Apple M3 Max:
 
 ## Test Coverage
 
-Comprehensive test suite with 100% passing tests:
+The test suite covers these areas.
 
 - **Color Tests**: RGB/HSL conversion, palette extraction, distance calculations
 - **Thumbnail Tests**: Aspect ratio preservation for landscape, portrait, and square images
@@ -127,17 +129,26 @@ Comprehensive test suite with 100% passing tests:
 
 ### Running Tests
 
-The project uses a two-tier testing strategy:
+SQLite tests and builds require a C compiler and CGO. The standard suite runs without LibRaw.
 
 ```bash
-# Quick tests (no CGO, no database)
+# Run all packages
 make test
 
-# This runs unit tests that don't require SQLite (URL parsing, color classification, etc.)
-# Database-dependent tests are skipped when CGO_ENABLED=0
+# Run the full suite, then the short suite with race detection
+make test-ci
+
+# Run tests with LibRaw installed
+make test-raw
+
+# Fuzz URL parsing, filter removal and interleaved bursts for 10 seconds each
+make test-fuzz FUZZTIME=10s
+
+# Check the bounded state models with EveryState
+make test-models
 ```
 
-**Note**: Most integration tests require CGO_ENABLED=1 and SQLite. The default `make test` target uses CGO_ENABLED=0 to avoid requiring LibRaw dependencies in CI. Command-line parsing tests and non-database tests run successfully without CGO.
+The Go suite includes generated properties for filter round trips, facet counts, camera interleaving, color conversion and perceptual hashes. It also replays the fuzz seeds. See the [state models and their regression tests](verification/everystate/README.md) for the scope of each EveryState check.
 
 Run benchmarks:
 ```bash
@@ -145,6 +156,8 @@ go test -bench=. -benchtime=3s ./internal/indexer/
 ```
 
 ## Database Schema
+
+Opening an older catalog automatically upgrades it to schema version 2. Back up the catalog before upgrading if you need to use an older Olsen binary. Newer unsupported schemas are rejected before initialization. Photo edits that change burst membership inputs invalidate the affected group. Run `olsen analyze` again after indexing to refresh groups.
 
 - **photos**: Core metadata (50+ fields)
 - **thumbnails**: 4 sizes per photo (64, 256, 512, 1024px)
@@ -226,7 +239,7 @@ See `specs/olsen_specs.md` for full system specification including:
 git clone https://github.com/adewale/olsen.git
 cd olsen
 
-# Build without RAW support (faster, no CGO)
+# Build without RAW support
 make build
 
 # Or build with LibRaw support (requires libraw installed)
@@ -237,9 +250,9 @@ make build-raw
 ```
 
 ### Requirements
-- Go 1.21 or later
+- Go 1.26 or later and a C compiler for CGO
 - SQLite 3 (included via go-sqlite3)
-- For RAW support: libraw library
+- For RAW support, install pkg-config and LibRaw development files
 
 ## Quick Start
 
@@ -262,7 +275,7 @@ make build-raw
 # Start the web explorer
 ./bin/olsen explore --db my-photos.db --addr localhost:8080
 
-# Detect burst sequences
+# Detect burst sequences and refresh the saved groups
 ./bin/olsen analyze --db my-photos.db
 
 # Show database statistics
@@ -271,12 +284,15 @@ make build-raw
 # Show metadata for a specific photo
 ./bin/olsen show 42 --db my-photos.db
 
-# Extract a thumbnail to a file
+# Extract a thumbnail to a new file (existing files are never overwritten)
 ./bin/olsen thumbnail 42 -o thumb.jpg -s 512 --db my-photos.db
 
 # Verify database integrity
 ./bin/olsen verify --db my-photos.db
 ```
+
+Add `--perfstats` to the index command to print timings and save a
+`perfstats_*.json` report in the working directory. Reports include photo paths.
 
 Flags may be placed before or after positional arguments. Run
 `olsen <command> --help` for the full flag list of any command.

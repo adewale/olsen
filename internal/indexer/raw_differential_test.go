@@ -4,12 +4,15 @@ package indexer
 
 import (
 	"image"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
 	golibraw "github.com/inokone/golibraw"
 	golibrawnew "github.com/seppedelanghe/go-libraw"
+
+	"github.com/adewale/olsen/internal/quality"
 )
 
 // Differential tests between the two LibRaw bindings olsen can build
@@ -23,12 +26,7 @@ func decodeBoth(t *testing.T, path string) (oldImg, newImg image.Image, oldErr, 
 
 	oldImg, oldErr = golibraw.ImportRaw(path)
 
-	processor := golibrawnew.NewProcessor(golibrawnew.ProcessorOptions{
-		UserQual:    0,
-		OutputBps:   8,
-		OutputColor: golibrawnew.SRGB,
-		UseCameraWb: true,
-	})
+	processor := golibrawnew.NewProcessor(quality.RawOptions())
 	newImg, _, newErr = processor.ProcessRaw(path)
 	return oldImg, newImg, oldErr, newErr
 }
@@ -48,55 +46,20 @@ func meanLuma(img image.Image) float64 {
 	return total / n
 }
 
-// TestLibRawBindingsAgreeOnSyntheticDNGs decodes the same well-formed DNG
-// fixtures through both bindings and asserts they agree on dimensions and
-// approximate brightness.
-func TestLibRawBindingsAgreeOnSyntheticDNGs(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping in short mode: decodes multi-MB DNG fixtures")
+// The synthetic .dng files in testdata/dng are JPEGs. Use a real Bayer
+// image without a preview so a successful decode cannot be a fallback.
+func TestLibRawBindingsAgreeOnUncompressedDNG(t *testing.T) {
+	oldImg, newImg, oldErr, newErr := decodeBoth(t, "../../testdata/raw/ramp.dng")
+	if oldErr != nil || newErr != nil {
+		t.Fatalf("golibraw: %v, go-libraw: %v", oldErr, newErr)
 	}
-
-	dngDir := filepath.Join("..", "..", "testdata", "dng")
-	fixtures := []string{
-		"01_canon_r5_24mm_spring_golden_morning_iso100_red_gps.dng",
-		"06_nikon_z9_50mm_winter_blue_hour_iso1600_blue_nogps.dng",
+	if oldImg.Bounds() != newImg.Bounds() {
+		t.Fatalf("dimensions differ: %v, %v", oldImg.Bounds(), newImg.Bounds())
 	}
-
-	for _, name := range fixtures {
-		path := filepath.Join(dngDir, name)
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			t.Skipf("fixture %s not found", name)
-		}
-
-		t.Run(name, func(t *testing.T) {
-			oldImg, newImg, oldErr, newErr := decodeBoth(t, path)
-
-			if (oldErr == nil) != (newErr == nil) {
-				t.Fatalf("bindings disagree on decodability: golibraw err=%v, go-libraw err=%v", oldErr, newErr)
-			}
-			if oldErr != nil {
-				t.Skipf("both bindings fail on this fixture (golibraw: %v, go-libraw: %v)", oldErr, newErr)
-			}
-
-			ob, nb := oldImg.Bounds(), newImg.Bounds()
-			if ob.Dx() != nb.Dx() || ob.Dy() != nb.Dy() {
-				t.Errorf("dimension mismatch: golibraw=%dx%d go-libraw=%dx%d", ob.Dx(), ob.Dy(), nb.Dx(), nb.Dy())
-			}
-
-			oldLuma, newLuma := meanLuma(oldImg), meanLuma(newImg)
-			t.Logf("mean luma: golibraw=%.1f go-libraw=%.1f", oldLuma, newLuma)
-
-			// Different demosaic defaults produce slightly different output;
-			// a 2x brightness ratio bound catches the "black image" class of
-			// bug without flaking on processing differences.
-			lo, hi := oldLuma, newLuma
-			if lo > hi {
-				lo, hi = hi, lo
-			}
-			if lo < 1 || hi/lo > 2.0 {
-				t.Errorf("brightness diverges: golibraw=%.1f go-libraw=%.1f (ratio bound 2.0)", oldLuma, newLuma)
-			}
-		})
+	oldLuma, newLuma := meanLuma(oldImg), meanLuma(newImg)
+	lo, hi := math.Min(oldLuma, newLuma), math.Max(oldLuma, newLuma)
+	if lo < 1 || hi/lo > 2 {
+		t.Errorf("brightness diverges: golibraw=%.1f go-libraw=%.1f", oldLuma, newLuma)
 	}
 }
 

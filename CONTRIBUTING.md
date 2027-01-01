@@ -10,8 +10,8 @@ Be respectful, constructive, and professional in all interactions.
 
 ### Prerequisites
 
-- Go 1.21 or later
-- SQLite 3
+- Go 1.26 or later
+- A C compiler for CGO (the Go driver bundles SQLite)
 - For RAW support: libraw library (`brew install libraw` on macOS)
 
 ### Development Setup
@@ -45,29 +45,26 @@ Be respectful, constructive, and professional in all interactions.
 
 ### Running Tests
 
-The project uses a two-tier testing strategy to avoid CGO/LibRaw dependencies in CI:
+Leave CGO enabled for SQLite. The default suite needs no LibRaw installation.
 
 ```bash
-# Quick tests (recommended for development)
+# Run the default suite
 make test
 
-# This runs with CGO_ENABLED=0 to test without SQLite dependencies
-# Database-dependent tests are skipped
-# Command-line parsing and URL tests pass
+# Match CI, including a second pass with -race -short
+make test-ci
 
-# Run with coverage (non-database tests)
-CGO_ENABLED=0 go test -coverprofile=coverage.out ./cmd/olsen/...
+# Run with coverage
+go test -coverprofile=coverage.out ./...
 go tool cover -html=coverage.out
 
-# Run specific package tests
-CGO_ENABLED=0 go test -v ./cmd/olsen/
-CGO_ENABLED=0 go test -v ./internal/query/ -run "URL|Parsing"
+# Run specific packages
+go test -v ./cmd/olsen/
+make test-query
 
 # Run benchmarks
 go test -bench=. -benchtime=3s ./internal/indexer/
 ```
-
-**Note**: Integration tests that require SQLite need `CGO_ENABLED=1`. The CI pipeline runs tests with `CGO_ENABLED=0` to avoid requiring database dependencies. Contributors should ensure their changes pass the `make test` target before submitting PRs.
 
 ### Code Style
 

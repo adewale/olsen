@@ -1,24 +1,24 @@
 module github.com/adewale/olsen
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/corona10/goimagehash v1.1.0
 	github.com/dsoprea/go-exif/v3 v3.0.1
 	github.com/inokone/golibraw v1.0.2
-	github.com/mattn/go-sqlite3 v1.14.32
+	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/mccutchen/palettor v1.0.0
 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646
-	github.com/seppedelanghe/go-libraw v0.4.0
-	golang.org/x/image v0.43.0
+	github.com/seppedelanghe/go-libraw v0.5.0
+	golang.org/x/image v0.49.0
 )
 
 require (
 	github.com/dsoprea/go-logging v0.0.0-20200710184922-b02d349568dd // indirect
 	github.com/dsoprea/go-utility/v2 v2.0.0-20221003172846-a3e1774ef349 // indirect
-	github.com/go-errors/errors v1.4.2 // indirect
-	github.com/golang/geo v0.0.0-20210211234256-740aa86cb551 // indirect
+	github.com/go-errors/errors v1.5.1 // indirect
+	github.com/golang/geo v0.0.0-20261230143411-6f3754ae3639 // indirect
 	github.com/lmittmann/ppm v1.0.2 // indirect
-	golang.org/x/net v0.55.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )

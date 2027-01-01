@@ -60,7 +60,7 @@ See `docs/LIBRAW_DUAL_LIBRARY_SUPPORT.md` for detailed comparison.
 Olsen includes built-in protections for large-scale indexing:
 
 **File Processing Limits:**
-- Max file size: 500 MB (files larger are indexed with metadata only, no thumbnails)
+- Max file size: 500 MiB (larger files get file stats and a hash only)
 - Max image dimensions: 100 megapixels (larger images skip thumbnail generation)
 - Per-file timeout: 60 seconds (prevents hung workers on corrupted files)
 
@@ -178,15 +178,15 @@ IndexDirectory()
   → findDNGFiles() (recursive scan)
   → worker pool processes files concurrently
   → processFile() for each photo:
-      1. Check if already indexed (by file_path)
-      2. ExtractMetadata() - EXIF extraction
-      3. calculateFileHash() - SHA-256
+      1. calculateFileHash() - SHA-256
+      2. Skip if the indexed file_path has the same hash
+      3. ExtractMetadata() - check file size before reading EXIF
       4. image.Decode() - open image
       5. GenerateThumbnailsFromImage() - 4 sizes
       6. ExtractColorPalette() - k-means on 256px thumbnail
       7. ComputePerceptualHash() - pHash from thumbnail
       8. InferMetadata() - classify time/season/etc
-      9. db.InsertPhoto() - single transaction
+      9. db.SavePhoto() - insert or update in a single transaction
 ```
 
 ### Database Insertion Pattern
@@ -197,7 +197,7 @@ tx, err := db.Begin()
 tx.Commit()
 ```
 
-Photos are inserted into `photos` table, then thumbnails into `thumbnails` table, then colors into `photo_colors` table. Foreign key constraints maintain referential integrity with CASCADE delete.
+Re-indexing updates the existing `photos` row and replaces its `thumbnails` and `photo_colors` in the same transaction. Photo IDs, tags and collection memberships survive updates. Failed updates leave the previous entry intact.
 
 ### CLI Command Pattern
 Each command in `cmd/olsen/main.go` follows this structure:

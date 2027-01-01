@@ -24,6 +24,9 @@ func FuzzParsePath(f *testing.F) {
 		{"/color/blue", "sort=iso&order=asc"},
 		{"/bursts", "in_burst=true"},
 		{"/photos", "year=unknown&month=13&day=32"},
+		{"/photos", "year=1899&color=red&color=blue"},
+		{"/0000", "lens=x&lens=y"},
+		{"/photos", "year=9999"},
 		{"/photos", "camera_make=a%26b%3Dc&lens=%2B%2B"},
 		{"/photos", "iso_min=abc&aperture_max=ƒ"},
 		{"/photos", "aperture_max=.00000000000000000000000000000010"},
@@ -174,7 +177,7 @@ func randomParams(rng *rand.Rand) QueryParams {
 		if maybe(rng, 0.1) {
 			p.Year = intPtr(-1) // "unknown" year marker
 		} else {
-			p.Year = intPtr(1990 + rng.Intn(40))
+			p.Year = intPtr(rng.Intn(10000))
 		}
 	}
 	if maybe(rng, 0.4) {

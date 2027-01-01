@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Catalog consistency and indexing
+- Upgraded catalogs to schema version 2 with row revisions and preview status. Initialization checks the catalog version before writing and applies migrations transactionally.
+- Indexing retries conflicting writes and uses the same source snapshot for hashing, EXIF and previews. RAW builds retry missing previews when decoder support becomes available. Verification distinguishes intentional size limits from missing previews.
+- Workers finish pending operations before finalizing counters and closing logs. Each indexing run starts with fresh statistics. Interrupted and wholly failed runs now exit 1.
+- Burst analysis handles interleaved cameras, invalidates groups on edits and deletions, and retries conflicting publication. Explorer queries and facet counts share one read snapshot.
+- Historic year links work across the supported date range. Removing a color or lens retains other selected values.
+- Sampled quality diagnostics measure the delivered JPEG, record exact matches with a nullable PSNR, and write enabled QA samples.
+- Added 11 EveryState models, deterministic concurrency regressions and fuzz targets for burst grouping and filter removal.
+
+### Maintenance
+- Updated SQLite, LibRaw bindings, Go image and networking libraries, and CI tools. Builds now require Go 1.26 and a C compiler.
+- Re-indexing preserves photo IDs, tags, and collection memberships. A failed decode or database write leaves the last good entry intact. Thumbnail URLs and ETags distinguish rapid updates.
+- Preserved LibRaw brightness and gamma defaults to avoid black RAW images. Both bindings now decode a real uncompressed DNG in CI.
+- Files larger than 500 MiB skip the in-memory EXIF read.
+- Fixed thumbnail export, incomplete camera metadata, fractional shutter speeds, and the ignored `index --perfstats` flag. Thumbnail export now requires a new output path.
+- `analyze` now saves detected bursts for the explorer and reports the number of groups. Rerunning it refreshes the groups.
+- Explorer filters reset pagination. Undated photos are accessible through the Unknown year filter, and ascending date order survives page changes.
+- Fixed test targets that disabled SQLite, referenced missing files, or hid failures.
+
 ### Added — testing approach upgrade (from adewale/testing-best-practices)
 - Property-based tests and fuzzing: `FuzzParsePath` (775K+ executions clean) plus URL roundtrip, pHash metric-axiom (with `math/bits` as differential oracle), RGB↔HSL bounds/roundtrip, and chromatic hue-coverage properties
 - `TestFacetClickInvariant`: enforces the state machine's fundamental rule — every facet value with count N returns exactly N photos when clicked — over generated photo corpora and reachable filter states

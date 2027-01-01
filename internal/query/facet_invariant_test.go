@@ -33,7 +33,7 @@ func TestFacetClickInvariant(t *testing.T) {
 
 			// Start from the empty state plus a few random filter states
 			// reached by clicking facet values (i.e., states a user can reach).
-			states := []QueryParams{{Limit: DefaultLimit}}
+			states := []QueryParams{{Limit: DefaultLimit}, {Limit: 5, Offset: 15}}
 			for i := 0; i < 4; i++ {
 				if next, ok := randomReachableState(t, engine, mapper, rng, states[len(states)-1]); ok {
 					states = append(states, next)
@@ -67,12 +67,17 @@ func verifyFacetClickCounts(t *testing.T, engine *Engine, mapper *URLMapper, sta
 		}
 		for _, value := range facet.Values {
 			if value.URL == "" {
+				t.Errorf("facet %s value %q has no URL", facet.Name, value.Value)
 				continue
 			}
 			params, err := mapper.ParsePath(splitURL(value.URL))
 			if err != nil {
 				t.Errorf("facet %s value %q: URL %q does not parse: %v", facet.Name, value.Value, value.URL, err)
 				continue
+			}
+			if params.Offset != 0 || params.Limit != state.Limit {
+				t.Errorf("facet %s value %q should open the first page with limit %d, got %q",
+					facet.Name, value.Value, state.Limit, value.URL)
 			}
 			result, err := engine.Query(params)
 			if err != nil {
@@ -145,6 +150,7 @@ func insertRandomCorpus(t *testing.T, db *sql.DB, rng *rand.Rand, n int) {
 	}
 	lenses := []string{"RF24-70mm F2.8 L IS USM", "Summilux-M 1:1.4/50 ASPH.", ""}
 	colours := []string{"red", "green", "blue", "gray", "black", "white"}
+	years := []int{0, 1, 1899, 2024, 2101, 9999}
 	tods := []string{"morning", "midday", "evening", "night"}
 	seasons := []string{"spring", "summer", "fall", "winter"}
 	focalCats := []string{"wide", "normal", "telephoto"}
@@ -163,7 +169,7 @@ func insertRandomCorpus(t *testing.T, db *sql.DB, rng *rand.Rand, n int) {
 			b = b.WithoutDate() // some photos have unknown dates
 		} else {
 			b = b.WithDateTaken(time.Date(
-				2020+rng.Intn(5), time.Month(1+rng.Intn(12)), 1+rng.Intn(28),
+				years[rng.Intn(len(years))], time.Month(1+rng.Intn(12)), 1+rng.Intn(28),
 				rng.Intn(24), 0, 0, 0, time.UTC))
 		}
 

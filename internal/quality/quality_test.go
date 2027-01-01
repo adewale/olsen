@@ -1,9 +1,12 @@
 package quality
 
 import (
+	"bytes"
 	"context"
 	"image"
 	"image/color"
+	"image/jpeg"
+	"math"
 	"testing"
 
 	"github.com/adewale/olsen/pkg/models"
@@ -179,5 +182,55 @@ func TestCountClippedPixels(t *testing.T) {
 	low, high := CountClippedPixels(img)
 	if low != 5 || high != 5 {
 		t.Errorf("CountClippedPixels = (%d, %d), want (5, 5)", low, high)
+	}
+}
+
+func TestSampledJPEGDiagnostics(t *testing.T) {
+	cfg := DefaultThumbnailConfig()
+	cfg.QASample = 1
+	for _, tt := range []struct {
+		name  string
+		img   image.Image
+		exact bool
+	}{
+		{"lossy", makeTestImage(640, 80), false},
+		{"exact", image.NewGray(image.Rect(0, 0, 512, 1)), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			thumbs, diag, err := GenerateThumbnailsWithDiag(t.Context(), tt.img, ImageMetadata{}, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := diag.ToJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := FromJSON(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := decoded.Metrics
+			if m.ExactMatch != tt.exact {
+				t.Fatalf("exact match = %v, want %v", m.ExactMatch, tt.exact)
+			}
+			if tt.exact {
+				if m.PSNRVsRefDB != nil || !bytes.Contains(data, []byte(`"psnr_vs_ref_db":null`)) {
+					t.Error("expected null PSNR for an exact match")
+				}
+				return
+			}
+
+			delivered, err := jpeg.Decode(bytes.NewReader(thumbs[models.ThumbnailMedium]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := ComputePSNR(generateReferenceThumbnail(tt.img, 512), delivered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if math.IsInf(want, 1) || m.PSNRVsRefDB == nil || *m.PSNRVsRefDB != want {
+				t.Errorf("metrics %+v, want PSNR %f from decoded JPEG", m, want)
+			}
+		})
 	}
 }

@@ -1,5 +1,14 @@
 package database
 
+// A burst is derived from all its members. Clearing just the edited member
+// would leave an incorrect count, span and representative on the others.
+const invalidateBurst = `
+    DELETE FROM burst_groups WHERE id = OLD.burst_group_id;
+    UPDATE photos SET burst_group_id = NULL, burst_sequence = NULL,
+        burst_count = NULL, is_burst_representative = FALSE
+        WHERE burst_group_id = OLD.burst_group_id;
+`
+
 const Schema = `
 -- ============================================================
 -- PHOTOS TABLE (Core metadata)
@@ -11,6 +20,9 @@ CREATE TABLE IF NOT EXISTS photos (
     file_size INTEGER NOT NULL,
     indexed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     last_modified DATETIME NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    preview_status TEXT NOT NULL DEFAULT 'unknown',
+    preview_reason TEXT NOT NULL DEFAULT '',
 
     -- Camera metadata
     camera_make TEXT,
@@ -112,6 +124,23 @@ CREATE TABLE IF NOT EXISTS burst_groups (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (representative_photo_id) REFERENCES photos(id)
 );
+
+-- ============================================================
+-- Editing any input to canExtendBurst invalidates membership atomically.
+CREATE TRIGGER IF NOT EXISTS invalidate_burst_on_edit
+AFTER UPDATE OF date_taken, camera_make, camera_model, focal_length ON photos
+WHEN OLD.burst_group_id IS NOT NULL AND (
+    OLD.date_taken IS NOT NEW.date_taken OR OLD.camera_make IS NOT NEW.camera_make OR
+    OLD.camera_model IS NOT NEW.camera_model OR OLD.focal_length IS NOT NEW.focal_length)
+BEGIN
+` + invalidateBurst + `
+END;
+
+CREATE TRIGGER IF NOT EXISTS invalidate_burst_on_delete
+AFTER DELETE ON photos WHEN OLD.burst_group_id IS NOT NULL
+BEGIN
+` + invalidateBurst + `
+END;
 
 -- ============================================================
 -- TAGS TABLE (User-defined)

@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -26,12 +27,23 @@ func ExtractMetadata(filePath string) (*models.PhotoMetadata, error) {
 		return nil, fmt.Errorf("failed to stat file: %w", err)
 	}
 
+	// The EXIF parser needs an in-memory buffer. Fall back to file metadata
+	// before allocating it for a photo beyond the indexing size limit.
+	if fileInfo.Size() > maxFileSizeBytes {
+		return nil, fmt.Errorf("file size %d exceeds EXIF read limit of %d bytes", fileInfo.Size(), maxFileSizeBytes)
+	}
+
 	// Read file data
 	data := make([]byte, fileInfo.Size())
-	if _, err := file.Read(data); err != nil {
+	if _, err := io.ReadFull(file, data); err != nil {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
 
+	return extractMetadata(filePath, fileInfo, data)
+}
+
+// extractMetadata parses the exact bytes used for hashing and decoding.
+func extractMetadata(filePath string, fileInfo os.FileInfo, data []byte) (*models.PhotoMetadata, error) {
 	// Parse EXIF
 	rawExif, err := exif.SearchAndExtractExif(data)
 	if err != nil {
