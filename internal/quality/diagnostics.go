@@ -64,13 +64,14 @@ type SourceDiag struct {
 
 // MetricsDiag contains quality metrics
 type MetricsDiag struct {
-	SSIMVsRef         float64 `json:"ssim_vs_ref"`
-	PSNRVsRefDB       float64 `json:"psnr_vs_ref_db"`
-	LapVar            float64 `json:"lap_var"`
-	DeltaEMean        float64 `json:"delta_e_mean"`
-	ClippedPixelsLow  int     `json:"clipped_pixels_low"`
-	ClippedPixelsHigh int     `json:"clipped_pixels_high"`
-	BandingScore      float64 `json:"histogram_banding_score"`
+	SSIMVsRef         float64  `json:"ssim_vs_ref"`
+	PSNRVsRefDB       *float64 `json:"psnr_vs_ref_db"` // null if unsampled or an exact match
+	ExactMatch        bool     `json:"exact_match"`
+	LapVar            float64  `json:"lap_var"`
+	DeltaEMean        float64  `json:"delta_e_mean"`
+	ClippedPixelsLow  int      `json:"clipped_pixels_low"`
+	ClippedPixelsHigh int      `json:"clipped_pixels_high"`
+	BandingScore      float64  `json:"histogram_banding_score"`
 }
 
 // TimingDiag contains timing information for each stage
@@ -98,6 +99,7 @@ type ImageDiag struct {
 	Source      SourceDiag   `json:"source"`
 	Pipeline    PipelineDiag `json:"pipeline"`
 	Metrics     MetricsDiag  `json:"metrics"`
+	Sample      *Artifacts   `json:"-"` // Optional intermediate images, never inline in JSON
 	TimingMS    TimingDiag   `json:"timing_ms"`
 	Warnings    []string     `json:"warnings"`
 	Version     VersionDiag  `json:"version"`

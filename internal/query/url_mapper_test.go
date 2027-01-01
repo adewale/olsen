@@ -138,15 +138,20 @@ func TestParsePathLegacyRoutes(t *testing.T) {
 			},
 		},
 		{
-			name: "Invalid year (too low)",
+			name: "Historic year",
 			path: "/1899",
+			want: QueryParams{Year: intPtr(1899), Limit: 50},
+		},
+		{
+			name: "Invalid year (too low)",
+			path: "/-1",
 			want: QueryParams{
 				Limit: 50,
 			},
 		},
 		{
 			name: "Invalid year (too high)",
-			path: "/2101",
+			path: "/10000",
 			want: QueryParams{
 				Limit: 50,
 			},

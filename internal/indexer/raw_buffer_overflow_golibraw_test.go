@@ -72,22 +72,3 @@ func TestGolibrawMultipleFiles(t *testing.T) {
 
 	t.Logf("golibraw results: %d succeeded, %d failed out of %d files", successCount, failCount, len(testFiles))
 }
-
-// TestGolibrawUncompressedDNG tests with regular (non-JPEG-compressed) DNG files
-func TestGolibrawUncompressedDNG(t *testing.T) {
-	testFiles, err := filepath.Glob("../../testdata/dng/*.dng")
-	if err != nil || len(testFiles) == 0 {
-		t.Skip("No test files found in testdata/dng")
-	}
-
-	for _, testFile := range testFiles {
-		t.Run(filepath.Base(testFile), func(t *testing.T) {
-			img, err := golibraw.ImportRaw(testFile)
-			if err != nil {
-				t.Logf("FAIL (these are fake DNGs): %v", err)
-			} else if img != nil {
-				t.Logf("SUCCESS: %dx%d", img.Bounds().Dx(), img.Bounds().Dy())
-			}
-		})
-	}
-}

@@ -1,9 +1,26 @@
 package indexer
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestExtractMetadataOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oversized.jpg")
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// A sparse file exercises the size check without writing 500 MiB.
+	if err := os.Truncate(path, maxFileSizeBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExtractMetadata(path); err == nil || !strings.Contains(err.Error(), "exceeds EXIF read limit") {
+		t.Fatalf("expected EXIF size limit error, got %v", err)
+	}
+}
 
 func TestParseExifDateTime(t *testing.T) {
 	tests := []struct {

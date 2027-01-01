@@ -73,8 +73,14 @@ func (l *Logger) Close() error {
 
 // LogToStderr logs diagnostics to stderr in a human-readable format
 func LogToStderr(diag *ImageDiag) {
+	psnr := "n/a"
+	if diag.Metrics.ExactMatch {
+		psnr = "exact"
+	} else if diag.Metrics.PSNRVsRefDB != nil {
+		psnr = fmt.Sprintf("%.1fdB", *diag.Metrics.PSNRVsRefDB)
+	}
 	log.Printf("[THUMB] %s | total=%.1fms decode=%.1fms orient=%.1fms resize=%.1fms encode=%.1fms | "+
-		"SSIM=%.3f PSNR=%.1fdB sharpness=%.0f | warnings=%d",
+		"SSIM=%.3f PSNR=%s sharpness=%.0f | warnings=%d",
 		diag.ImgID,
 		diag.TimingMS.Total,
 		diag.TimingMS.Decode,
@@ -82,7 +88,7 @@ func LogToStderr(diag *ImageDiag) {
 		diag.TimingMS.Resize,
 		diag.TimingMS.Encode,
 		diag.Metrics.SSIMVsRef,
-		diag.Metrics.PSNRVsRefDB,
+		psnr,
 		diag.Metrics.LapVar,
 		len(diag.Warnings))
 

@@ -30,10 +30,10 @@ func TestLeicaM11Monochrom_LensMetadata(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Index the directory containing L1001515.DNG
+	// Walk just this fixture, not every DNG in the directory.
 	engine := indexer.NewEngine(db, 1)
-	testDir := filepath.Dir(testFile)
-	err = engine.IndexDirectory(testDir)
+	defer engine.Close()
+	err = engine.IndexDirectory(testFile)
 	if err != nil {
 		t.Fatalf("Indexing failed: %v", err)
 	}
@@ -91,15 +91,9 @@ func TestLeicaM11Monochrom_LensMetadata(t *testing.T) {
 	t.Logf("  Full lens name: %s", photoDetail.LensModel)
 }
 
-// TestLeicaM11Monochrom_ThumbnailGenerationWithoutFallback verifies that
-// we can construct thumbnails for L1001515.DNG without triggering the
-// LibRaw fallback to embedded JPEG extraction.
-//
-// IMPORTANT: This test currently EXPECTS the fallback to be triggered because
-// seppedelanghe/go-libraw has a known bug with JPEG-compressed monochrome DNGs.
-// When the upstream library is fixed, this test should be updated to fail if
-// the fallback is triggered.
-func TestLeicaM11Monochrom_ThumbnailGenerationWithoutFallback(t *testing.T) {
+// TestLeicaM11Monochrom_ThumbnailGeneration checks all sizes for this file,
+// whether LibRaw or the embedded JPEG provided the source image.
+func TestLeicaM11Monochrom_ThumbnailGeneration(t *testing.T) {
 	testFile := "../../testdata/dng/L1001515.DNG"
 	if _, err := os.Stat(testFile); os.IsNotExist(err) {
 		t.Skip("Test file not found: ", testFile)
@@ -113,14 +107,11 @@ func TestLeicaM11Monochrom_ThumbnailGenerationWithoutFallback(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Index the directory containing L1001515.DNG
+	// Walk just this fixture, not every DNG in the directory.
 	engine := indexer.NewEngine(db, 1)
-	testDir := filepath.Dir(testFile)
+	defer engine.Close()
 
-	// Track whether fallback was triggered by watching log output
-	fallbackTriggered := false
-
-	err = engine.IndexDirectory(testDir)
+	err = engine.IndexDirectory(testFile)
 	if err != nil {
 		t.Fatalf("Indexing failed: %v", err)
 	}
@@ -159,22 +150,6 @@ func TestLeicaM11Monochrom_ThumbnailGenerationWithoutFallback(t *testing.T) {
 
 		t.Logf("✓ Thumbnail %spx: %d bytes", size, len(thumbnailData))
 	}
-
-	// CURRENT BEHAVIOR: LibRaw fallback is expected
-	// The fallback is triggered because seppedelanghe/go-libraw cannot decode
-	// JPEG-compressed Leica M11 Monochrom DNGs properly.
-	//
-	// When this is fixed upstream, we should detect the fallback and fail:
-	// if fallbackTriggered {
-	//     t.Error("LibRaw fallback was triggered - expected RAW decode to work")
-	// }
-	//
-	// For now, we document that the fallback is working correctly:
-	_ = fallbackTriggered // Not checking this yet - fallback is expected
-
-	t.Logf("✓ All 4 thumbnail sizes generated successfully")
-	t.Logf("  Note: LibRaw fallback to embedded JPEG is currently expected")
-	t.Logf("  When upstream bug is fixed, this test should verify RAW decode works")
 }
 
 // TestLeicaM11Monochrom_FullIndexingPipeline is a comprehensive integration test
@@ -194,10 +169,10 @@ func TestLeicaM11Monochrom_FullIndexingPipeline(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Index the directory containing L1001515.DNG
+	// Walk just this fixture, not every DNG in the directory.
 	engine := indexer.NewEngine(db, 1)
-	testDir := filepath.Dir(testFile)
-	err = engine.IndexDirectory(testDir)
+	defer engine.Close()
+	err = engine.IndexDirectory(testFile)
 	if err != nil {
 		t.Fatalf("Indexing failed: %v", err)
 	}

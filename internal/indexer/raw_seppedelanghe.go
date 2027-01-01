@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 
 	golibraw "github.com/seppedelanghe/go-libraw"
+
+	"github.com/adewale/olsen/internal/quality"
 )
 
 // LibRawImpl identifies which library implementation is in use
@@ -25,12 +27,7 @@ func DecodeRaw(path string) (image.Image, error) {
 	basename := filepath.Base(path)
 
 	// Use high-quality settings for RAW decode
-	processor := golibraw.NewProcessor(golibraw.ProcessorOptions{
-		UserQual:    3, // AHD demosaicing (highest quality)
-		OutputBps:   8, // 8-bit output (sufficient for thumbnails)
-		OutputColor: golibraw.SRGB,
-		UseCameraWb: true, // Use camera white balance
-	})
+	processor := golibraw.NewProcessor(quality.RawOptions())
 
 	img, _, err := processor.ProcessRaw(path)
 	if err != nil {

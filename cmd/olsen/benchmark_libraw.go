@@ -50,6 +50,12 @@ func benchmarkLibrawCommand(args []string) error {
 
 	fmt.Printf("Found %d DNG files\n\n", len(files))
 
+	options := func(demosaic, bits int) golibrawnew.ProcessorOptions {
+		opts := quality.RawOptions()
+		opts.UserQual, opts.OutputBps = demosaic, bits
+		return opts
+	}
+
 	// Test approaches
 	approaches := []LibRawApproach{
 		{
@@ -59,52 +65,27 @@ func benchmarkLibrawCommand(args []string) error {
 		{
 			Name:        "go-libraw (Linear, 8-bit, sRGB, Camera WB)",
 			UseGoLibraw: false,
-			Config: golibrawnew.ProcessorOptions{
-				UserQual:    0, // Linear
-				OutputBps:   8,
-				OutputColor: golibrawnew.SRGB,
-				UseCameraWb: true,
-			},
+			Config:      options(0, 8),
 		},
 		{
 			Name:        "go-libraw (VNG, 8-bit, sRGB, Camera WB)",
 			UseGoLibraw: false,
-			Config: golibrawnew.ProcessorOptions{
-				UserQual:    1, // VNG
-				OutputBps:   8,
-				OutputColor: golibrawnew.SRGB,
-				UseCameraWb: true,
-			},
+			Config:      options(1, 8),
 		},
 		{
 			Name:        "go-libraw (PPG, 8-bit, sRGB, Camera WB)",
 			UseGoLibraw: false,
-			Config: golibrawnew.ProcessorOptions{
-				UserQual:    2, // PPG
-				OutputBps:   8,
-				OutputColor: golibrawnew.SRGB,
-				UseCameraWb: true,
-			},
+			Config:      options(2, 8),
 		},
 		{
 			Name:        "go-libraw (AHD, 8-bit, sRGB, Camera WB)",
 			UseGoLibraw: false,
-			Config: golibrawnew.ProcessorOptions{
-				UserQual:    3, // AHD (best quality)
-				OutputBps:   8,
-				OutputColor: golibrawnew.SRGB,
-				UseCameraWb: true,
-			},
+			Config:      options(3, 8),
 		},
 		{
 			Name:        "go-libraw (AHD, 16-bit, sRGB, Camera WB)",
 			UseGoLibraw: false,
-			Config: golibrawnew.ProcessorOptions{
-				UserQual:    3, // AHD
-				OutputBps:   16,
-				OutputColor: golibrawnew.SRGB,
-				UseCameraWb: true,
-			},
+			Config:      options(3, 16),
 		},
 	}
 

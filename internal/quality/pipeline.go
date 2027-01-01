@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"math/rand/v2"
 	"time"
 
 	"github.com/nfnt/resize"
@@ -224,33 +225,36 @@ func GenerateThumbnailsWithDiag(ctx context.Context, img image.Image, meta Image
 		}
 	}
 
-	// Stage 6: Compute metrics (if sampling enabled)
-	if cfg.QASample > 0 && mediumThumb != nil {
-		// TODO: Implement reference generation and metric computation
-		// For now, just record that sampling would happen
-		if shouldSample(cfg.QASample) {
-			// Generate reference thumbnail
-			refStart := time.Now()
-			reference := generateReferenceThumbnail(img, 512)
-
-			// Compute metrics
-			metrics, err := ComputeAllMetrics(reference, mediumThumb)
-			if err == nil {
-				diag.Metrics.SSIMVsRef = metrics.SSIM
-				diag.Metrics.PSNRVsRefDB = metrics.PSNR
-				diag.Metrics.LapVar = metrics.Sharpness
-			}
-
-			// Compute Delta-E
-			diag.Metrics.DeltaEMean = ComputeDeltaE(reference, mediumThumb)
-
-			// Count clipped pixels
-			low, high := CountClippedPixels(mediumThumb)
-			diag.Metrics.ClippedPixelsLow = low
-			diag.Metrics.ClippedPixelsHigh = high
-
-			_ = msSince(refStart) // Metrics computation time (not logged separately)
+	// Measure delivered JPEG quality. Comparing two identical pre-encode
+	// resizes loses compression errors and always yields infinite PSNR.
+	if mediumThumb != nil && shouldSample(cfg.QASample) {
+		if err := ctx.Err(); err != nil {
+			return nil, diag, err
 		}
+		data := thumbnails[models.ThumbnailMedium]
+		delivered, err := jpeg.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, diag, fmt.Errorf("failed to decode QA thumbnail: %w", err)
+		}
+
+		reference := mediumThumb
+		if cfg.Filter != resize.Lanczos3 {
+			reference = generateReferenceThumbnail(img, 512)
+		}
+		metrics, err := ComputeAllMetrics(reference, delivered)
+		if err != nil {
+			diag.AddWarning(fmt.Sprintf("quality metrics: %v", err))
+		} else {
+			diag.Metrics.SSIMVsRef = metrics.SSIM
+			diag.Metrics.ExactMatch = metrics.MSE == 0
+			if !diag.Metrics.ExactMatch {
+				diag.Metrics.PSNRVsRefDB = &metrics.PSNR
+			}
+			diag.Metrics.LapVar = metrics.Sharpness
+		}
+		diag.Metrics.DeltaEMean = ComputeDeltaE(reference, delivered)
+		diag.Metrics.ClippedPixelsLow, diag.Metrics.ClippedPixelsHigh = CountClippedPixels(delivered)
+		diag.Sample = &Artifacts{Resized: reference, Final: data}
 	}
 
 	return thumbnails, diag, nil
@@ -274,12 +278,7 @@ func filterName(f resize.InterpolationFunction) string {
 }
 
 func shouldSample(rate float64) bool {
-	if rate <= 0 || rate > 1 {
-		return false
-	}
-	// Simple deterministic sampling based on time
-	// In production, use a better random source
-	return time.Now().UnixNano()%100 < int64(rate*100)
+	return rate > 0 && rate <= 1 && rand.Float64() < rate
 }
 
 func generateReferenceThumbnail(img image.Image, targetSize uint) image.Image {

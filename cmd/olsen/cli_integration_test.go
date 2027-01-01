@@ -1,12 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/adewale/olsen/internal/database"
+	"github.com/adewale/olsen/internal/testsupport"
+	"github.com/adewale/olsen/pkg/models"
 )
 
 // TestCLICommands_Integration tests that all CLI commands are actually implemented
@@ -192,49 +197,103 @@ func TestStatsCommand_NotStub(t *testing.T) {
 	}
 }
 
-// TestAnalyzeCommand_NotStub verifies analyze command is implemented
-func TestAnalyzeCommand_NotStub(t *testing.T) {
-	ensureBinary(t)
-
-	// Create temporary database
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.db")
-
-	stdout, _, _ := runCommand(t, "analyze", "--db", dbPath)
-
-	if strings.Contains(stdout, "not yet implemented") {
-		t.Error("❌ FAIL: analyze command is still a stub")
-		t.Logf("Output: %s", stdout)
+func TestAnalyzeCommand(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "photos.db")
+	db, err := database.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	testsupport.InsertPhotos(t, db,
+		testsupport.NewPhoto().Build(), testsupport.NewPhoto().Build(),
+		testsupport.NewPhoto().Build(), testsupport.NewPhoto().WithoutDate().Build(),
+	)
+	for range 2 {
+		out, _, code := runCommand(t, "analyze", "--db", dbPath)
+		if code != 0 || !strings.Contains(out, "Burst groups detected: 1") {
+			t.Fatalf("analyze (exit %d): %s", code, out)
+		}
+		var groups, members int
+		if err := db.QueryRow("SELECT COUNT(*), (SELECT COUNT(*) FROM photos WHERE burst_group_id IS NOT NULL) FROM burst_groups").Scan(&groups, &members); err != nil {
+			t.Fatal(err)
+		}
+		if groups != 1 || members != 3 {
+			t.Fatalf("expected one saved burst of three photos, got %d groups and %d members", groups, members)
+		}
 	}
 }
 
-// TestShowCommand_Exists verifies show command exists
-func TestShowCommand_Exists(t *testing.T) {
-	ensureBinary(t)
-
-	stdout, _, _ := runCommand(t, "show", "--help")
-
-	if strings.Contains(stdout, "Unknown command 'show'") {
-		t.Error("❌ FAIL: show command does not exist")
+func TestShowAndThumbnail(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "catalog.db")
+	db, err := database.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer db.Close()
+	scan := testsupport.NewPhoto().WithCamera("", "").WithLens("").WithoutDate().Build()
+	scan.ShutterSpeed = ""
+	photo := testsupport.NewPhoto().WithThumbnail(models.ThumbnailSmall).WithThumbnail(models.ThumbnailMedium).Build()
+	testsupport.InsertPhotos(t, db, scan, photo)
 
-	if strings.Contains(stdout, "not yet implemented") {
-		t.Error("❌ FAIL: show command is a stub")
+	out, _, code := runCommand(t, "show", "1", "--db", dbPath)
+	if code != 0 || !strings.Contains(out, scan.FilePath) || strings.Contains(out, "Camera:") {
+		t.Errorf("show without EXIF (exit %d): %s", code, out)
+	}
+	out, _, code = runCommand(t, "show", "--db", dbPath, "2")
+	if code != 0 || !strings.Contains(out, "Shutter speed: 1/250s") || !strings.Contains(out, "Camera: Canon EOS R5") {
+		t.Errorf("show with EXIF (exit %d): %s", code, out)
+	}
+	path := filepath.Join(dir, "out.jpg")
+	for _, id := range []string{"2oops", "1"} {
+		if out, _, code := runCommand(t, "thumbnail", id, "--db", dbPath, "-o", path); code == 0 {
+			t.Errorf("unexpected success for %s: %s", id, out)
+		}
+	}
+	if out, _, code := runCommand(t, "thumbnail", "2", "--db", dbPath, "-s", "256", "-o", path); code != 0 {
+		t.Fatal(out)
+	}
+	if out, _, code := runCommand(t, "thumbnail", "2", "--db", dbPath, "-o", path); code == 0 {
+		t.Errorf("overwrote existing file: %s", out)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "thumb_256" {
+		t.Errorf("exported data = %q, error = %v", data, err)
 	}
 }
 
-// TestThumbnailCommand_Exists verifies thumbnail command exists
-func TestThumbnailCommand_Exists(t *testing.T) {
-	ensureBinary(t)
-
-	stdout, _, _ := runCommand(t, "thumbnail", "--help")
-
-	if strings.Contains(stdout, "Unknown command 'thumbnail'") {
-		t.Error("❌ FAIL: thumbnail command does not exist")
+func TestIndexPerfStats(t *testing.T) {
+	photos, err := filepath.Abs("../../testdata/photos")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	if strings.Contains(stdout, "not yet implemented") {
-		t.Error("❌ FAIL: thumbnail command is a stub")
+	t.Chdir(t.TempDir())
+	for _, processed := range []int{4, 0} {
+		out, _, code := runCommand(t, "index", photos, "--perfstats")
+		if code != 0 || !strings.Contains(out, "PERFORMANCE STATISTICS") || strings.Contains(out, "NaN") {
+			t.Fatalf("index --perfstats (exit %d): %s", code, out)
+		}
+		files, err := filepath.Glob("perfstats_*.json")
+		if err != nil || len(files) != 1 {
+			t.Fatalf("expected one report, got %v, error = %v", files, err)
+		}
+		data, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report struct {
+			Summary  models.PerfSummary
+			Detailed []models.PerfStats
+		}
+		if err := json.Unmarshal(data, &report); err != nil {
+			t.Fatal(err)
+		}
+		s := report.Summary
+		if s.TotalPhotos != 4 || s.ProcessedPhotos != processed || s.SkippedPhotos != 4-processed || len(report.Detailed) != 4 {
+			t.Errorf("unexpected report: %+v", report)
+		}
+		if err := os.Remove(files[0]); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -290,40 +349,28 @@ func TestIndexCommand_WithRealPhotos(t *testing.T) {
 	}
 }
 
-// TestStatsCommand_WithDatabase tests stats on actual database
+// TestStatsCommand_WithDatabase checks that incomplete EXIF doesn't silently
+// drop photos from the camera counts.
 func TestStatsCommand_WithDatabase(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
+	dbPath := filepath.Join(t.TempDir(), "catalog.db")
+	db, err := database.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	ensureBinary(t)
-
-	// First create a database by indexing
-	tmpDir := t.TempDir()
-	testPhotoDir := "../../testdata/dng"
-	if _, err := os.Stat(testPhotoDir); os.IsNotExist(err) {
-		t.Skip("testdata/dng not found")
+	defer db.Close()
+	testsupport.InsertPhotos(t, db,
+		testsupport.NewPhoto().WithCamera("Leica", "").Build(),
+		testsupport.NewPhoto().WithCamera("", "EOS R").Build(),
+		testsupport.NewPhoto().WithCamera("", "").Build(),
+	)
+	out, _, code := runCommand(t, "stats", "--db", dbPath)
+	if code != 0 {
+		t.Fatalf("stats failed (exit %d): %s", code, out)
 	}
-
-	dbPath := filepath.Join(tmpDir, "test.db")
-
-	// Index first
-	_, _, exitCode := runCommand(t, "index", testPhotoDir, "--db", dbPath, "--w", "1")
-	if exitCode != 0 {
-		t.Skip("Could not create test database")
-	}
-
-	// Now test stats
-	stdout, _, exitCode := runCommand(t, "stats", "--db", dbPath)
-
-	if exitCode != 0 {
-		t.Errorf("stats command should succeed, got exit code %d", exitCode)
-		t.Logf("Output: %s", stdout)
-	}
-
-	// Should show statistics
-	if !strings.Contains(stdout, "photo") && !strings.Contains(stdout, "Photo") {
-		t.Error("stats command should display photo statistics")
+	for _, want := range []string{"Total photos: 3", "Leica: 1 photos", "EOS R: 1 photos"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
 	}
 }
 

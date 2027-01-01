@@ -38,8 +38,8 @@ func TestMetadataValidation(t *testing.T) {
 
 	// Index the file
 	engine := indexer.NewEngine(db, 1)
-	testDir := filepath.Dir(testFile)
-	err = engine.IndexDirectory(testDir)
+	defer engine.Close()
+	err = engine.IndexDirectory(testFile)
 	if err != nil {
 		t.Fatalf("Indexing failed: %v", err)
 	}

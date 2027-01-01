@@ -682,11 +682,11 @@
         <!-- Photo grid -->
         <div class="browser-grid" role="list" aria-label="Photo grid showing {{.TotalCount}} photos">
             {{range .Photos}}
-            <a href="/photo/{{.ID}}" class="photo-card" role="listitem" aria-label="View photo by {{.CameraMake}} {{.CameraModel}} taken on {{.DateTaken.Format "Jan 2, 2006"}}">
-                <img src="/api/thumbnail/{{.ID}}/256?v={{.IndexedAt.Unix}}" alt="Photo taken with {{.CameraMake}} {{.CameraModel}} on {{.DateTaken.Format "Jan 2, 2006"}}" loading="lazy">
+            <a href="/photo/{{.ID}}" class="photo-card" role="listitem" aria-label="View photo by {{.CameraMake}} {{.CameraModel}}{{if not .DateTaken.IsZero}} taken on {{.DateTaken.Format "Jan 2, 2006"}}{{end}}">
+                <img src="/api/thumbnail/{{.ID}}/256?v={{.IndexedAt.UnixNano}}" alt="Photo taken with {{.CameraMake}} {{.CameraModel}}{{if not .DateTaken.IsZero}} on {{.DateTaken.Format "Jan 2, 2006"}}{{end}}" loading="lazy">
                 <div class="photo-card-info">
                     <div class="photo-card-camera">{{.CameraMake}} {{.CameraModel}}</div>
-                    <div class="photo-card-date">{{.DateTaken.Format "Jan 2, 2006 3:04 PM"}}</div>
+                    <div class="photo-card-date">{{if .DateTaken.IsZero}}Unknown date{{else}}{{.DateTaken.Format "Jan 2, 2006 3:04 PM"}}{{end}}</div>
                 </div>
             </a>
             {{end}}

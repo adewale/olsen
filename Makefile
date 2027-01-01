@@ -1,4 +1,4 @@
-.PHONY: build build-raw build-golibraw build-seppedelanghe clean install test test-ci test-all test-raw vet-raw test-fuzz test-integration test-integration-raw test-integration-thumbnails benchmark-libraw benchmark-libraw-golibraw benchmark-libraw-seppedelanghe test-libraw-regression test-buffer-overflow test-buffer-overflow-seppedelanghe test-buffer-overflow-golibraw test-thumbnail-validation test-raw-brightness test-raw-brightness-all test-metadata-validation test-monochrome-issues test-leica-integration test-raw-validation test-camera-facets test-query-all help version
+.PHONY: build build-raw build-golibraw build-seppedelanghe clean install test test-ci test-all test-raw vet-raw test-fuzz test-models test-integration test-integration-raw test-integration-thumbnails benchmark-libraw benchmark-libraw-golibraw benchmark-libraw-seppedelanghe test-libraw-regression test-buffer-overflow test-buffer-overflow-seppedelanghe test-buffer-overflow-golibraw test-thumbnail-validation test-raw-brightness test-raw-brightness-all test-metadata-validation test-monochrome-issues test-leica-integration test-raw-validation test-camera-facets test-query-all help version
 
 # Binary name
 BINARY_NAME=olsen
@@ -16,6 +16,7 @@ GOCLEAN=$(GOCMD) clean
 GOTEST=$(GOCMD) test
 GOGET=$(GOCMD) get
 FUZZTIME ?= 30s
+EVERYSTATE ?= npx --yes everystate@0.4.14
 
 # Version injected into the binary (git describe, falls back to "dev")
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -102,18 +103,8 @@ test-ci:
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
 	CGO_ENABLED=1 $(GOTEST) -race -short -timeout 20m ./...
 
-# Run ALL tests with CGO enabled (complete test suite)
-test-all:
-	@echo "Running complete test suite (all packages)..."
-	@echo "This includes database tests, indexer tests, query tests, etc."
-	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=1 \
-	CGO_CFLAGS="-w" \
-	$(GOTEST) -tags "use_seppedelanghe_libraw" -v ./... 2>&1 | tee /tmp/olsen_test_output.log
-	@echo ""
-	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-	@echo "Full test output saved to: /tmp/olsen_test_output.log"
-	@echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+# Keep the legacy target, propagating failures from the RAW suite.
+test-all: test-raw
 
 # Run tests with RAW support (using seppedelanghe/go-libraw)
 test-raw:
@@ -122,7 +113,7 @@ test-raw:
 	CGO_ENABLED=1 \
 	CGO_CFLAGS="$(CGO_CFLAGS_LIBRAW)" \
 	CGO_LDFLAGS="$(CGO_LDFLAGS_LIBRAW)" \
-	$(GOTEST) -tags "cgo use_seppedelanghe_libraw" -v ./...
+	$(GOTEST) -timeout 20m -tags "cgo use_seppedelanghe_libraw" -v ./...
 
 # CI check for the LibRaw-tagged tests (needs libraw-dev): compile and vet
 # them for both bindings. `go test ./...` never builds these files, so without
@@ -145,41 +136,32 @@ vet-raw:
 test-query:
 	@echo "Running query engine tests..."
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=0 $(GOTEST) -v ./internal/query/
+	CGO_ENABLED=1 $(GOTEST) -v ./internal/query/
 
 # Run facet hierarchy tests
 test-facets:
 	@echo "Running facet hierarchy tests..."
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=0 $(GOTEST) -v ./internal/query/ -run "Year|Month|Hierarchy"
+	CGO_ENABLED=1 $(GOTEST) -v ./internal/query/ -run "Year|Month|Hierarchy"
 
 # Run facet state transition tests
 test-transitions:
 	@echo "Running facet state transition tests..."
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=0 $(GOTEST) -v ./internal/query/ -run "Transition"
+	CGO_ENABLED=1 $(GOTEST) -v ./internal/query/ -run "Transition"
 
 # Run color classification tests
 test-colors:
 	@echo "Running color classification tests..."
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=0 $(GOTEST) -v ./internal/query/ -run "ColorClassification"
+	CGO_ENABLED=1 $(GOTEST) -v ./internal/query/ -run "ColorClassification"
 
-# Run state machine integration tests (requires LibRaw for full test suite)
+# The state machine uses a SQLite fixture and needs no RAW decoder.
 test-state-machine:
-	@echo "Running state machine integration tests..."
-	@echo "Note: Requires LibRaw. Install with: brew install libraw"
-	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=1 \
-	CGO_CFLAGS="$(CGO_CFLAGS_LIBRAW)" \
-	CGO_LDFLAGS="$(CGO_LDFLAGS_LIBRAW)" \
-	$(GOTEST) -tags "cgo use_seppedelanghe_libraw" -v ./internal/query/ -run "TestStateMachine"
+	@CGO_ENABLED=1 $(GOTEST) -v ./internal/query/ -run "TestStateMachine"
 
-# Run integration tests
 test-integration:
-	@echo "Running integration tests..."
-	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	$(GOTEST) -v $(SRC_DIR)/integration_test.go
+	@CGO_ENABLED=1 $(GOTEST) -v ./$(SRC_DIR) ./internal/indexer -run 'Test(Index|Stats|ShowAndThumbnail|Integration)'
 
 # Run integration tests with RAW support
 test-integration-raw:
@@ -196,7 +178,8 @@ test-integration-thumbnails:
 	@echo "Validates: upscale prevention, thumbnail generation for various image sizes"
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
 	CGO_ENABLED=1 \
-	CGO_CFLAGS="-w" \
+	CGO_CFLAGS="$(CGO_CFLAGS_LIBRAW)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_LIBRAW)" \
 	$(GOTEST) -tags "use_seppedelanghe_libraw" -v ./internal/indexer/ -run "TestIntegrationIndexTestData|TestIntegrationThumbnailGeneration"
 
 # Run mutation testing on the critical packages (database + query engine).
@@ -206,7 +189,7 @@ test-integration-thumbnails:
 test-mutation:
 	@command -v gremlins >/dev/null || { \
 		echo "Installing gremlins..."; \
-		go install github.com/go-gremlins/gremlins/cmd/gremlins@latest; \
+		go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.10.2; \
 	}
 	@echo "Mutation testing internal/database..."
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
@@ -220,7 +203,15 @@ test-mutation:
 test-fuzz:
 	@echo "Fuzzing ParsePath..."
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=1 $(GOTEST) ./internal/query/ -run '^$$' -fuzz FuzzParsePath -fuzztime $(FUZZTIME)
+	CGO_ENABLED=1 $(GOTEST) ./internal/query/ -run '^$$' -fuzz '^FuzzParsePath$$' -fuzztime $(FUZZTIME)
+	@echo "Fuzzing filter removal..."
+	CGO_ENABLED=1 $(GOTEST) ./internal/explorer/ -run '^$$' -fuzz '^FuzzFilterRemoval$$' -fuzztime $(FUZZTIME)
+	@echo "Fuzzing interleaved bursts..."
+	CGO_ENABLED=1 $(GOTEST) ./internal/indexer/ -run '^$$' -fuzz '^FuzzBurstInterleaving$$' -fuzztime $(FUZZTIME)
+
+# See verification/everystate/README.md for the bounds and corresponding Go tests.
+test-models:
+	$(EVERYSTATE) test --format human verification/everystate
 
 # Run the differential tests that need LibRaw (the resize differential runs
 # in the normal suite; this exercises both LibRaw bindings on real files)
@@ -286,7 +277,8 @@ test-libraw-regression:
 	@echo "Minimal reproduction case for upstream patch to seppedelanghe/go-libraw"
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
 	CGO_ENABLED=1 \
-	CGO_CFLAGS="-w" \
+	CGO_CFLAGS="$(CGO_CFLAGS_LIBRAW)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_LIBRAW)" \
 	$(GOTEST) -tags "use_seppedelanghe_libraw" -v ./internal/indexer/ -run "TestLibRaw"
 
 # Test buffer overflow bug (both libraries)
@@ -342,7 +334,7 @@ test-metadata-validation:
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
 	CGO_ENABLED=1 \
 	CGO_CFLAGS="$(CGO_CFLAGS_LIBRAW)" \
-	CGO_LDFLAGS="$(CGO_CFLAGS_LIBRAW)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_LIBRAW)" \
 	$(GOTEST) -tags "cgo use_seppedelanghe_libraw" -v ./internal/indexer -run "MetadataValidation"
 
 # Test monochrome DNG integration (complete pipeline validation)
@@ -361,7 +353,8 @@ test-monochrome-issues:
 	@echo "Tests: RAW decode fallback, metadata validation, brightness settings"
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
 	CGO_ENABLED=1 \
-	CGO_CFLAGS="-w" \
+	CGO_CFLAGS="$(CGO_CFLAGS_LIBRAW)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_LIBRAW)" \
 	$(GOTEST) -tags "use_seppedelanghe_libraw" -v ./internal/indexer/ -run "TestMonochromRAWDecode|TestMetadataValidation|TestRAWBrightnessSettings"
 
 # Test Leica M11 integration (lens metadata, thumbnail generation, full pipeline)
@@ -370,7 +363,8 @@ test-leica-integration:
 	@echo "Verifies: 50mm f/2 lens detection, thumbnail generation, complete pipeline"
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
 	CGO_ENABLED=1 \
-	CGO_CFLAGS="-w" \
+	CGO_CFLAGS="$(CGO_CFLAGS_LIBRAW)" \
+	CGO_LDFLAGS="$(CGO_LDFLAGS_LIBRAW)" \
 	$(GOTEST) -tags "use_seppedelanghe_libraw" -v ./internal/indexer/ -run "TestLeicaM11Monochrom"
 
 # Test RAW decode validation (catches root cause issues)
@@ -384,22 +378,10 @@ test-raw-validation:
 	CGO_LDFLAGS="$(CGO_LDFLAGS_LIBRAW)" \
 	$(GOTEST) -tags "cgo use_seppedelanghe_libraw" -v ./internal/indexer -run "TestExtractEmbeddedJPEG_FindsLargest|TestDecodeRaw_FallsBackToEmbeddedJPEG|TestThumbnailGeneration_FromMonochromDNG|TestDecodeRaw_QualityCheck"
 
-# Test camera facets (multi-word camera make bug fix)
 test-camera-facets:
-	@echo "Testing camera facet bug fix (multi-word camera makes)..."
-	@echo "Verifies: Leica Camera AG, Hasselblad AB, Phase One A/S, etc."
-	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=1 \
-	CGO_CFLAGS="-w" \
-	$(GOTEST) -tags "use_seppedelanghe_libraw" -v ./internal/query/ -run "TestCameraFacet|TestParsePathMultiWordCameraMake"
+	@CGO_ENABLED=1 $(GOTEST) -v ./internal/query/ -run "TestCameraFacet|TestParsePathMultiWordCameraMake"
 
-# Run all query package tests (with CGO for SQLite)
-test-query-all:
-	@echo "Running all query package tests..."
-	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=1 \
-	CGO_CFLAGS="-w" \
-	$(GOTEST) -tags "use_seppedelanghe_libraw" ./internal/query/
+test-query-all: test-query
 
 # Compare RAW brightness across all 3 libraries
 test-raw-brightness-all:
@@ -447,14 +429,14 @@ help:
 	@echo ""
 	@echo "Test targets:"
 	@echo "  test                       Run the full test suite (requires CGO)"
-	@echo "  test-ci                    Run the full test suite with the race detector"
-	@echo "  test-all                   Run complete test suite (all packages, with CGO)"
+	@echo "  test-ci                    Run full suite, then short tests with race detector"
+	@echo "  test-all                   Alias for test-raw"
 	@echo "  test-raw                   Run all tests with RAW support"
 	@echo "  test-query                 Run query engine tests"
 	@echo "  test-facets                Run facet hierarchy tests"
 	@echo "  test-transitions           Run facet state transition tests"
 	@echo "  test-colors                Run color classification tests"
-	@echo "  test-state-machine         Run state machine integration tests (requires LibRaw)"
+	@echo "  test-state-machine         Run state machine integration tests"
 	@echo "  test-integration           Run integration tests only"
 	@echo "  test-integration-raw       Run integration tests with RAW support"
 	@echo "  test-integration-thumbnails Run thumbnail tests (upscale prevention validation)"
