@@ -616,11 +616,20 @@ func (e *Engine) findDNGFilesContext(ctx context.Context, rootPath string) ([]st
 			return nil
 		}
 
-		if !info.IsDir() {
-			ext := strings.ToLower(filepath.Ext(path))
-			if supportedExts[ext] {
-				files = append(files, path)
+		if info.IsDir() || !supportedExts[strings.ToLower(filepath.Ext(path))] {
+			return nil
+		}
+		// Walk uses Lstat. Keep links to regular photos, but skip pipes,
+		// devices and links to directories.
+		if info.Mode()&os.ModeSymlink != 0 {
+			info, err = os.Stat(path)
+			if err != nil {
+				log.Printf("⚠️  Skipping %s: %v", path, err)
+				return nil
 			}
+		}
+		if info.Mode().IsRegular() {
+			files = append(files, path)
 		}
 
 		return nil

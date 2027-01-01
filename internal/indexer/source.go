@@ -42,7 +42,7 @@ func canSkipPreview(seen database.PhotoState) bool {
 
 func readPhotoSource(path string, seen database.PhotoState) (photoSource, error) {
 	var src photoSource
-	f, err := os.Open(path)
+	f, err := openPhotoSource(path)
 	if err != nil {
 		return src, err
 	}
@@ -50,6 +50,9 @@ func readPhotoSource(path string, seen database.PhotoState) (photoSource, error)
 	src.info, err = f.Stat()
 	if err != nil {
 		return src, err
+	}
+	if !src.info.Mode().IsRegular() {
+		return src, fmt.Errorf("not a regular file: %s", path)
 	}
 	size := src.info.Size()
 	canSkip := canSkipPreview(seen)
