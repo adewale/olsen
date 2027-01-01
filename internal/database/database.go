@@ -31,7 +31,7 @@ func (db *DB) GetPath() string {
 
 // schemaVersion is the current schema version, stored in PRAGMA user_version.
 // Increment it and add a migration step in migrate() whenever the schema changes.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // Open creates a new database connection and initializes the schema.
 //
@@ -39,7 +39,11 @@ const schemaVersion = 1
 // the database/sql pool, not just the first one (per-connection PRAGMAs set
 // via db.Exec would silently be missing on other pooled connections).
 func Open(path string) (*DB, error) {
-	dsn := path + "?_foreign_keys=1&_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL"
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	dsn := path + separator + "_foreign_keys=1&_busy_timeout=5000&_synchronous=NORMAL"
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
@@ -51,48 +55,81 @@ func Open(path string) (*DB, error) {
 		db.SetMaxOpenConns(1)
 	}
 
-	// Initialize schema
-	if _, err := db.Exec(Schema); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("failed to create schema: %w", err)
-	}
-
-	// Insert facet metadata
-	if _, err := db.Exec(FacetMetadataInserts); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("failed to insert facet metadata: %w", err)
-	}
-
 	if err := migrate(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to migrate database: %w", err)
 	}
-
+	// Unlike the connection settings above, WAL persists in the database.
+	// Switching modes before the version check would modify rejected catalogs.
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to enable WAL: %w", err)
+	}
 	return &DB{DB: db, path: path}, nil
 }
 
-// migrate brings an existing database up to the current schema version using
-// PRAGMA user_version. Version 0 is a fresh or pre-versioning database; the
-// base schema uses CREATE TABLE IF NOT EXISTS so applying it is idempotent.
+// migrate initializes fresh catalogs and upgrades existing ones atomically.
+// BEGIN IMMEDIATE serializes concurrent openers without making normal read
+// transactions (including those in the explorer) take a write lock.
 func migrate(db *sql.DB) error {
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("failed to read user_version: %w", err)
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
 	}
-
-	if version > schemaVersion {
-		return fmt.Errorf("database schema version %d is newer than supported version %d (upgrade olsen)", version, schemaVersion)
+	defer func() { _ = conn.Close() }()
+	checkVersion := func() (int, error) {
+		var version int
+		if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+			return 0, fmt.Errorf("failed to read user_version: %w", err)
+		}
+		if version > schemaVersion {
+			return 0, fmt.Errorf("database schema version %d is newer than supported version %d (upgrade olsen)", version, schemaVersion)
+		}
+		return version, nil
 	}
-
-	// Future migrations: add `if version < N { ...ALTER TABLE...; version = N }`
-	// steps here, in order.
-
-	if version != schemaVersion {
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-			return fmt.Errorf("failed to set user_version: %w", err)
+	if version, err := checkVersion(); err != nil || version == schemaVersion {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer func() { _, _ = conn.ExecContext(ctx, "ROLLBACK") }()
+	version, err := checkVersion()
+	if err != nil || version == schemaVersion {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, Schema); err != nil {
+		return fmt.Errorf("failed to create schema: %w", err)
+	}
+	// CREATE TABLE IF NOT EXISTS does not add columns to pre-versioning
+	// or v1 catalogs. Existing rows keep their IDs and are assessed lazily.
+	if version < 2 {
+		for _, column := range []string{
+			"revision INTEGER NOT NULL DEFAULT 0",
+			"preview_status TEXT NOT NULL DEFAULT 'unknown'",
+			"preview_reason TEXT NOT NULL DEFAULT ''",
+		} {
+			name, _, _ := strings.Cut(column, " ")
+			var present bool
+			if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('photos') WHERE name = ?)", name).Scan(&present); err != nil {
+				return err
+			}
+			if !present {
+				if _, err := conn.ExecContext(ctx, "ALTER TABLE photos ADD COLUMN "+column); err != nil {
+					return fmt.Errorf("add photos.%s: %w", name, err)
+				}
+			}
 		}
 	}
-	return nil
+	if _, err := conn.ExecContext(ctx, FacetMetadataInserts); err != nil {
+		return fmt.Errorf("failed to seed facets: %w", err)
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
 }
 
 // InsertPhoto inserts a photo and its related data into the database
@@ -101,8 +138,12 @@ func (db *DB) InsertPhoto(photo *models.PhotoMetadata) error {
 }
 
 // SavePhoto writes a photo and its derived data in one transaction. On update
-// the existing row keeps its ID, tags, collections and burst references.
+// the existing row keeps its ID, tags and collections.
 func (db *DB) SavePhoto(ctx context.Context, photo *models.PhotoMetadata, update bool) error {
+	return db.savePhoto(ctx, photo, update, nil, "")
+}
+
+func (db *DB) savePhoto(ctx context.Context, photo *models.PhotoMetadata, update bool, seen *PhotoState, reason string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -119,7 +160,7 @@ func (db *DB) SavePhoto(ctx context.Context, photo *models.PhotoMetadata, update
 			dng_version, original_raw_filename,
 			flash_fired, white_balance, focus_distance,
 			time_of_day, season, focal_category, shooting_condition,
-			perceptual_hash
+			perceptual_hash, preview_status, preview_reason
 		)`
 	const values = `(
 			?, ?, ?, ?, ?,
@@ -131,17 +172,9 @@ func (db *DB) SavePhoto(ctx context.Context, photo *models.PhotoMetadata, update
 			?, ?,
 			?, ?, ?,
 			?, ?, ?, ?,
-			?
+			?, ?, ?
 		)`
-	query := "INSERT INTO photos " + columns + " VALUES " + values + " RETURNING id"
-	if update {
-		// ?1 reuses the first bound parameter (file_path).
-		query = "UPDATE photos SET " + columns + " = " + values +
-			" WHERE file_path = ?1 RETURNING id"
-	}
-
-	var photoID int64
-	err = tx.QueryRowContext(ctx, query,
+	args := []any{
 		photo.FilePath, photo.FileHash, photo.FileSize, photo.LastModified, time.Now().UTC(),
 		nullString(photo.CameraMake), nullString(photo.CameraModel), nullString(photo.LensMake), nullString(photo.LensModel),
 		nullInt(photo.ISO), nullFloat(photo.Aperture), nullString(photo.ShutterSpeed), nullFloat(photo.ExposureCompensation), nullFloat(photo.FocalLength), nullInt(photo.FocalLength35mm),
@@ -151,8 +184,25 @@ func (db *DB) SavePhoto(ctx context.Context, photo *models.PhotoMetadata, update
 		nullString(photo.DNGVersion), nullString(photo.OriginalRawFilename),
 		photo.FlashFired, nullString(photo.WhiteBalance), nullFloat(photo.FocusDistance),
 		nullString(photo.TimeOfDay), nullString(photo.Season), nullString(photo.FocalCategory), nullString(photo.ShootingCondition),
-		nullString(photo.PerceptualHash),
-	).Scan(&photoID)
+		nullString(photo.PerceptualHash), previewStatus(photo, reason), reason,
+	}
+	query := "INSERT INTO photos " + columns + " VALUES " + values
+	if update {
+		// ?1 reuses the first bound parameter (file_path).
+		query = "UPDATE photos SET " + columns + " = " + values +
+			", revision = revision + 1 WHERE file_path = ?1"
+		if seen != nil {
+			query += " AND id = ? AND revision = ?"
+			args = append(args, seen.ID, seen.Revision)
+		}
+	} else if seen != nil {
+		query += " ON CONFLICT(file_path) DO NOTHING"
+	}
+	var photoID int64
+	err = tx.QueryRowContext(ctx, query+" RETURNING id", args...).Scan(&photoID)
+	if seen != nil && err == sql.ErrNoRows {
+		return ErrPhotoChanged
+	}
 	if err != nil {
 		return fmt.Errorf("failed to save photo: %w", err)
 	}

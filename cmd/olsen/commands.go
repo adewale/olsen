@@ -119,11 +119,19 @@ func indexCommand(photoDir, dbPath string, workers int, perfstats bool) error {
 	// Get final stats
 	stats := engine.GetStats()
 
-	if interrupted {
-		fmt.Printf("\n\nIndexing interrupted after %s (already-indexed photos were kept; re-run to resume)\n",
-			time.Since(startTime).Round(time.Millisecond))
-	} else {
-		fmt.Printf("\n\nIndexing complete in %s\n", time.Since(startTime).Round(time.Millisecond))
+	// Preserve the exit status even when the caller requested a report.
+	// A batch with some usable results remains a best-effort success.
+	var result error
+	elapsed := time.Since(startTime).Round(time.Millisecond)
+	switch {
+	case interrupted:
+		fmt.Printf("\n\nIndexing interrupted after %s (already-indexed photos were kept; re-run to resume)\n", elapsed)
+		result = fmt.Errorf("indexing interrupted: %w", err)
+	case stats.FilesFound > 0 && stats.FilesFailed == stats.FilesFound:
+		fmt.Printf("\n\nIndexing failed after %s\n", elapsed)
+		result = fmt.Errorf("indexing failed for every file (%d total)", stats.FilesFound)
+	default:
+		fmt.Printf("\n\nIndexing complete in %s\n", elapsed)
 	}
 	fmt.Printf("  Found: %d files\n", stats.FilesFound)
 	fmt.Printf("  Processed: %d photos\n", stats.FilesProcessed)
@@ -137,9 +145,9 @@ func indexCommand(photoDir, dbPath string, workers int, perfstats bool) error {
 		summary, details := engine.GetPerfSummary(), engine.GetPerfStats()
 		indexer.PrintPerfStats(summary, details)
 		filename := time.Now().Format("perfstats_20060102_150405.000000000.json")
-		return indexer.ExportPerfStatsJSON(filename, summary, details)
+		result = errors.Join(result, indexer.ExportPerfStatsJSON(filename, summary, details))
 	}
-	return nil
+	return result
 }
 
 // statsCommand displays database statistics
@@ -234,17 +242,13 @@ func analyzeCommand(dbPath string) error {
 	// Detect bursts
 	fmt.Println("  Detecting burst sequences...")
 	burstDetector := indexer.NewBurstDetector(db)
-	bursts, err := burstDetector.DetectBursts()
+	count, err := burstDetector.Analyze()
 	if err != nil {
 		return fmt.Errorf("burst detection failed: %v", err)
 	}
 
-	if err := burstDetector.SaveBursts(bursts); err != nil {
-		return fmt.Errorf("failed to save bursts: %w", err)
-	}
-
 	fmt.Printf("\nAnalysis complete\n")
-	fmt.Printf("  Burst groups detected: %d\n", len(bursts))
+	fmt.Printf("  Burst groups detected: %d\n", count)
 
 	return nil
 }
@@ -440,14 +444,16 @@ func verifyCommand(dbPath string) error {
 		return fmt.Errorf("failed to query photos: %v", err)
 	}
 
-	// Check for photos without thumbnails
-	var missingThumbnails int
+	// Policy skips are intentional. Decoder failures and incomplete legacy
+	// rows can be repaired by reindexing with a capable decoder.
+	var missingThumbnails, skipped, retry int
 	err = db.QueryRow(`
-		SELECT COUNT(DISTINCT p.id)
+		SELECT COUNT(*) FILTER (WHERE preview_status <> ?),
+		       COUNT(*) FILTER (WHERE preview_status = ?),
+		       COUNT(*) FILTER (WHERE preview_status = ?)
 		FROM photos p
-		LEFT JOIN thumbnails t ON p.id = t.photo_id
-		WHERE t.photo_id IS NULL
-	`).Scan(&missingThumbnails)
+		WHERE NOT EXISTS (SELECT 1 FROM thumbnails t WHERE t.photo_id = p.id AND length(t.data) > 0)
+	`, database.PreviewSkipped, database.PreviewSkipped, database.PreviewRetry).Scan(&missingThumbnails, &skipped, &retry)
 	if err != nil {
 		return fmt.Errorf("failed to check thumbnails: %v", err)
 	}
@@ -469,6 +475,12 @@ func verifyCommand(dbPath string) error {
 	fmt.Println("━━━━━━━━━━━━━━━━━━━")
 	fmt.Printf("Total photos: %d\n", photoCount)
 	fmt.Printf("Photos without thumbnails: %d\n", missingThumbnails)
+	if skipped > 0 {
+		fmt.Printf("Previews intentionally omitted due to size limits: %d\n", skipped)
+	}
+	if retry > 0 {
+		fmt.Printf("Previews awaiting decode: %d (re-run index with RAW support)\n", retry)
+	}
 	fmt.Printf("Orphaned thumbnails: %d\n", orphanedThumbnails)
 
 	if missingThumbnails == 0 && orphanedThumbnails == 0 {

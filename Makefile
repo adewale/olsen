@@ -1,4 +1,4 @@
-.PHONY: build build-raw build-golibraw build-seppedelanghe clean install test test-ci test-all test-raw vet-raw test-fuzz test-integration test-integration-raw test-integration-thumbnails benchmark-libraw benchmark-libraw-golibraw benchmark-libraw-seppedelanghe test-libraw-regression test-buffer-overflow test-buffer-overflow-seppedelanghe test-buffer-overflow-golibraw test-thumbnail-validation test-raw-brightness test-raw-brightness-all test-metadata-validation test-monochrome-issues test-leica-integration test-raw-validation test-camera-facets test-query-all help version
+.PHONY: build build-raw build-golibraw build-seppedelanghe clean install test test-ci test-all test-raw vet-raw test-fuzz test-models test-integration test-integration-raw test-integration-thumbnails benchmark-libraw benchmark-libraw-golibraw benchmark-libraw-seppedelanghe test-libraw-regression test-buffer-overflow test-buffer-overflow-seppedelanghe test-buffer-overflow-golibraw test-thumbnail-validation test-raw-brightness test-raw-brightness-all test-metadata-validation test-monochrome-issues test-leica-integration test-raw-validation test-camera-facets test-query-all help version
 
 # Binary name
 BINARY_NAME=olsen
@@ -16,6 +16,7 @@ GOCLEAN=$(GOCMD) clean
 GOTEST=$(GOCMD) test
 GOGET=$(GOCMD) get
 FUZZTIME ?= 30s
+EVERYSTATE ?= npx --yes everystate@0.4.14
 
 # Version injected into the binary (git describe, falls back to "dev")
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -202,7 +203,15 @@ test-mutation:
 test-fuzz:
 	@echo "Fuzzing ParsePath..."
 	@export GOTOOLCHAIN=auto GOSUMDB=sum.golang.org; \
-	CGO_ENABLED=1 $(GOTEST) ./internal/query/ -run '^$$' -fuzz FuzzParsePath -fuzztime $(FUZZTIME)
+	CGO_ENABLED=1 $(GOTEST) ./internal/query/ -run '^$$' -fuzz '^FuzzParsePath$$' -fuzztime $(FUZZTIME)
+	@echo "Fuzzing filter removal..."
+	CGO_ENABLED=1 $(GOTEST) ./internal/explorer/ -run '^$$' -fuzz '^FuzzFilterRemoval$$' -fuzztime $(FUZZTIME)
+	@echo "Fuzzing interleaved bursts..."
+	CGO_ENABLED=1 $(GOTEST) ./internal/indexer/ -run '^$$' -fuzz '^FuzzBurstInterleaving$$' -fuzztime $(FUZZTIME)
+
+# See verification/everystate/README.md for the bounds and corresponding Go tests.
+test-models:
+	$(EVERYSTATE) test --format human verification/everystate
 
 # Run the differential tests that need LibRaw (the resize differential runs
 # in the normal suite; this exercises both LibRaw bindings on real files)

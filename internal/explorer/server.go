@@ -9,6 +9,7 @@ package explorer
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
@@ -38,7 +39,6 @@ func init() {
 type Server struct {
 	db        *database.DB
 	repo      *Repository
-	engine    *query.Engine
 	urlMapper *query.URLMapper
 	addr      string
 	router    *http.ServeMux
@@ -50,7 +50,6 @@ func NewServer(db *database.DB, addr string) *Server {
 	s := &Server{
 		db:        db,
 		repo:      NewRepository(db),
-		engine:    query.NewEngine(db.DB),
 		urlMapper: query.NewURLMapper(),
 		addr:      addr,
 		router:    http.NewServeMux(),
@@ -161,6 +160,32 @@ func (s *Server) renderTemplate(w http.ResponseWriter, name string, data interfa
 	}
 }
 
+// readSnapshot pins all dependent reads to the same SQLite snapshot, then
+// releases the connection before any template rendering or network I/O.
+// Only use the supplied reader inside read: a one-connection pool (including
+// :memory:) cannot service a second query outside this transaction.
+func (s *Server) readSnapshot(ctx context.Context, read func(query.Reader) error) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := read(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// A facet error can still leave a usable page without its navigation rail.
+func pageFacets(engine *query.Engine, params query.QueryParams) *query.FacetCollection {
+	facets, err := engine.ComputeFacets(params)
+	if err != nil {
+		log.Printf("Facet computation error: %v", err)
+		return nil
+	}
+	return facets
+}
+
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		// The "/" pattern matches every otherwise-unhandled path; anything
@@ -170,26 +195,26 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stats, err := s.repo.GetStats()
+	var stats *Stats
+	var photos []PhotoCard
+	var facets *query.FacetCollection
+	err := s.readSnapshot(r.Context(), func(reader query.Reader) error {
+		repo := NewRepository(reader)
+		var err error
+		stats, err = repo.GetStats()
+		if err != nil {
+			return err
+		}
+		photos, err = repo.GetRecentPhotos(50)
+		if err != nil {
+			return err
+		}
+		facets = pageFacets(query.NewEngine(reader), query.QueryParams{Limit: 100})
+		return nil
+	})
 	if err != nil {
 		serverError(w, err)
 		return
-	}
-
-	photos, err := s.repo.GetRecentPhotos(50)
-	if err != nil {
-		serverError(w, err)
-		return
-	}
-
-	// Compute facets for navigation
-	params := query.QueryParams{
-		Limit: 100,
-	}
-	facets, err := s.engine.ComputeFacets(params)
-	if err != nil {
-		log.Printf("Facet computation error: %v", err)
-		facets = nil
 	}
 
 	data := map[string]interface{}{
@@ -211,7 +236,12 @@ func (s *Server) handlePhotoDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	photo, err := s.repo.GetPhotoByID(id)
+	var photo *PhotoDetail
+	err = s.readSnapshot(r.Context(), func(reader query.Reader) error {
+		var err error
+		photo, err = NewRepository(reader).GetPhotoByID(id)
+		return err
+	})
 	if err != nil {
 		http.Error(w, "Photo not found", http.StatusNotFound)
 		return
@@ -342,21 +372,23 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		params.Offset = (page - 1) * params.Limit
 	}
 
-	// Execute query
-	result, err := s.engine.Query(params)
+	var result *query.QueryResult
+	var facets *query.FacetCollection
+	err = s.readSnapshot(r.Context(), func(reader query.Reader) error {
+		engine := query.NewEngine(reader)
+		var err error
+		result, err = engine.Query(params)
+		if err != nil {
+			return err
+		}
+		facets = pageFacets(engine, params)
+		return nil
+	})
 	if err != nil {
 		log.Printf("FACET_ERROR: Query execution failed - path=%s params=%+v error=%v",
 			r.URL.Path, params, err)
 		serverError(w, err)
 		return
-	}
-
-	// Facets are always computed for browsing views; a failure degrades the
-	// page (no facet rail) rather than failing the whole request.
-	facets, err := s.engine.ComputeFacets(params)
-	if err != nil {
-		log.Printf("Facet computation error: %v", err)
-		facets = nil
 	}
 
 	// Log facet state transitions (structured logging for monitoring)
@@ -456,7 +488,7 @@ func (s *Server) buildActiveFilters(params query.QueryParams) []ActiveFilter {
 	if len(params.ColourName) > 0 {
 		for _, colour := range params.ColourName {
 			p := params
-			p.ColourName = nil
+			p.ColourName = removeStringFromSlice(p.ColourName, colour)
 			filters = append(filters, ActiveFilter{
 				Type:      "color",
 				Label:     titleCase(colour),
@@ -523,7 +555,7 @@ func (s *Server) buildActiveFilters(params query.QueryParams) []ActiveFilter {
 	if len(params.LensModel) > 0 {
 		for _, lens := range params.LensModel {
 			p := params
-			p.LensModel = nil
+			p.LensModel = removeStringFromSlice(p.LensModel, lens)
 			filters = append(filters, ActiveFilter{
 				Type:      "lens",
 				Label:     lens,

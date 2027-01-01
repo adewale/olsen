@@ -58,7 +58,7 @@ func (b *FacetURLBuilder) buildColourURLs(facet *Facet, baseParams QueryParams) 
 		p := baseParams
 		if facet.Values[i].Selected {
 			// Already selected - URL should REMOVE this filter
-			p.ColourName = nil
+			p.ColourName = removeFromSlice(p.ColourName, facet.Values[i].Value)
 		} else {
 			// Not selected - URL should ADD this filter (preserving others)
 			p.ColourName = []string{facet.Values[i].Value}
@@ -132,7 +132,7 @@ func (b *FacetURLBuilder) buildLensURLs(facet *Facet, baseParams QueryParams) {
 		p := baseParams
 		if facet.Values[i].Selected {
 			// Already selected - remove lens filter
-			p.LensModel = nil
+			p.LensModel = removeFromSlice(p.LensModel, facet.Values[i].Value)
 		} else {
 			// Add lens filter (preserving other filters)
 			p.LensModel = []string{facet.Values[i].Value}

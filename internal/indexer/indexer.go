@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
@@ -46,6 +47,8 @@ type Engine struct {
 	workerCount      int
 	stats            models.IndexStats
 	mu               sync.Mutex
+	running          bool
+	sourceRoot       string
 	progressCallback ProgressCallback
 	perfTracking     bool
 	perfStats        []models.PerfStats
@@ -134,27 +137,46 @@ func (e *Engine) IndexDirectory(rootPath string) error {
 }
 
 // IndexDirectoryContext recursively indexes all supported files in a
-// directory. Cancelling ctx stops feeding work to the pool; in-flight files
-// are abandoned at the next pipeline stage boundary and the function returns
-// ctx.Err(). Already-committed photos are unaffected (each photo is a single
-// transaction), so an interrupted run can simply be re-run.
+// directory. Each run has its own stats. A canceled run waits for the workers
+// to stop at stage boundaries or finish a commit in progress, then returns
+// ctx.Err(). The same engine can be reused after the run returns.
 func (e *Engine) IndexDirectoryContext(ctx context.Context, rootPath string) error {
+	e.mu.Lock()
+	if e.running {
+		e.mu.Unlock()
+		return fmt.Errorf("indexing is already in progress")
+	}
+	e.running = true
+	e.sourceRoot = rootPath
+	e.stats = models.IndexStats{StartTime: time.Now()}
+	e.perfStats = nil
+	e.perfSummary = models.PerfSummary{}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.stats.EndTime = time.Now()
+		e.running = false
+		e.mu.Unlock()
+	}()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	log.Printf("Starting indexing of %s with %d workers\n", rootPath, e.workerCount)
 
-	// Find all DNG files
-	files, err := e.findDNGFiles(rootPath)
+	files, err := e.findDNGFilesContext(ctx, rootPath)
 	if err != nil {
-		return fmt.Errorf("failed to find DNG files: %w", err)
+		return fmt.Errorf("failed to find photos: %w", err)
 	}
 
 	e.mu.Lock()
 	e.stats.FilesFound = len(files)
 	e.mu.Unlock()
 
-	log.Printf("Found %d DNG files\n", len(files))
+	log.Printf("Found %d photos\n", len(files))
 
 	if len(files) == 0 {
-		return nil
+		return ctx.Err()
 	}
 
 	// Check disk space before starting
@@ -187,10 +209,6 @@ feed:
 
 	// Wait for all workers to finish
 	wg.Wait()
-
-	e.mu.Lock()
-	e.stats.EndTime = time.Now()
-	e.mu.Unlock()
 
 	if err := ctx.Err(); err != nil {
 		log.Printf("Indexing interrupted: %v", err)
@@ -274,132 +292,91 @@ func (e *Engine) worker(ctx context.Context, id int, workChan <-chan string, wg 
 	}
 }
 
-// processFileWithTimeout wraps processFile with a per-file timeout. The
-// timeout cancels the context handed to processFile, so the worker goroutine
-// aborts at its next stage boundary instead of continuing (and inserting into
-// the database) after the file has already been reported as failed.
+// processFileWithTimeout requests cancellation at the deadline. Keep the
+// work on the worker itself so it cannot outlive wg.Wait or report a timeout
+// while SQLite finishes a successful commit.
 func (e *Engine) processFileWithTimeout(ctx context.Context, filePath string) (models.PerfStats, error) {
-	type result struct {
-		perf models.PerfStats
-		err  error
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, fileProcessingTimeout)
 	defer cancel()
+	return e.processFile(ctx, filePath)
+}
 
-	resultChan := make(chan result, 1)
-
-	// Run processing in goroutine
-	go func() {
-		perf, err := e.processFile(ctx, filePath)
-		resultChan <- result{perf, err}
-	}()
-
-	// Wait for completion or timeout
-	select {
-	case res := <-resultChan:
-		return res.perf, res.err
-	case <-ctx.Done():
-		if ctx.Err() == context.DeadlineExceeded {
-			return models.PerfStats{FilePath: filePath},
-				fmt.Errorf("⏱️  timeout after %v", fileProcessingTimeout)
+// processFile retries a replaced source or a concurrent catalog write from
+// scratch. A continuously changing input must not monopolize a worker.
+func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfStats, error) {
+	const maxAttempts = 3
+	startTime := time.Now()
+	for attempt := 1; ; attempt++ {
+		perf, err := e.processFileAttempt(ctx, filePath)
+		if !errors.Is(err, database.ErrPhotoChanged) || attempt == maxAttempts {
+			perf.TotalTime = time.Since(startTime)
+			return perf, err
 		}
-		return models.PerfStats{FilePath: filePath}, ctx.Err()
 	}
 }
 
-// processFile processes a single DNG file. It checks ctx at each pipeline
-// stage boundary so a timeout or interrupt stops the work (most importantly,
-// before the database insert) instead of running to completion in the
-// background.
-func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfStats, error) {
-	startTime := time.Now()
-	perf := models.PerfStats{
-		FilePath: filePath,
+func (e *Engine) processFileAttempt(ctx context.Context, filePath string) (models.PerfStats, error) {
+	perf := models.PerfStats{FilePath: filePath}
+	// Observe the catalog before opening the source. A writer that commits
+	// at any later stage invalidates our entire attempt.
+	seen, err := e.db.GetPhotoState(ctx, filePath)
+	if err != nil {
+		return perf, fmt.Errorf("failed to read photo state: %w", err)
 	}
-
-	// Get file size
-	fileInfo, err := os.Stat(filePath)
-	if err == nil {
-		perf.FileSize = fileInfo.Size()
-	}
-
-	// Calculate file hash first to check if file has changed
 	hashStart := time.Now()
-	currentHash, err := calculateFileHash(filePath)
+	src, err := readPhotoSource(filePath, seen)
 	perf.HashTime = time.Since(hashStart)
 	if err != nil {
-		return perf, fmt.Errorf("failed to calculate hash: %w", err)
+		return perf, fmt.Errorf("failed to read photo: %w", err)
 	}
-
-	// Check if already indexed
-	exists, err := e.db.PhotoExists(filePath)
-	if err != nil {
-		return perf, fmt.Errorf("failed to check if photo exists: %w", err)
-	}
-
-	if exists {
-		// Check if file has been modified by comparing hashes
-		existingHash, err := e.db.GetPhotoHash(filePath)
-		if err != nil {
-			return perf, fmt.Errorf("failed to get existing photo hash: %w", err)
-		}
-
-		if existingHash == currentHash {
-			// File unchanged, skip
-			perf.WasSkipped = true
-			perf.TotalTime = time.Since(startTime)
-			return perf, nil
-		}
-
-		log.Printf("File modified, re-indexing: %s", filePath)
-	}
-
+	perf.FileSize = src.info.Size()
 	if err := ctx.Err(); err != nil {
 		return perf, err
 	}
+	if src.unchanged {
+		perf.WasSkipped = true
+		return perf, nil
+	}
 
-	// Check if this is a RAW file
 	ext := strings.ToLower(filepath.Ext(filePath))
 	isRawFile := ext == ".dng" || ext == ".cr2" || ext == ".nef" || ext == ".raf" || ext == ".arw"
-
-	var metadata *models.PhotoMetadata
 	var img image.Image
 
-	// Metadata extraction
 	metadataStart := time.Now()
-
-	// Extract EXIF metadata using go-exif (works for both RAW and JPEG)
-	metadata, err = ExtractMetadata(filePath)
-	if err != nil {
-		// If EXIF extraction fails, create basic metadata from file info
-		fileInfo, statErr := os.Stat(filePath)
-		if statErr != nil {
-			return perf, fmt.Errorf("failed to stat file: %w", statErr)
-		}
-
+	var metadata *models.PhotoMetadata
+	if len(src.data) > 0 {
+		metadata, _ = extractMetadata(filePath, src.info, src.data)
+	}
+	if metadata == nil {
 		metadata = &models.PhotoMetadata{
 			FilePath:     filePath,
-			FileSize:     fileInfo.Size(),
-			LastModified: fileInfo.ModTime(),
+			FileSize:     src.info.Size(),
+			LastModified: src.info.ModTime(),
 			IndexedAt:    time.Now(),
 		}
 	}
-
-	// Use the hash we already calculated
-	metadata.FileHash = currentHash
+	metadata.FileHash = src.hash
 	perf.MetadataTime = time.Since(metadataStart)
 
-	// Use the same atomic write for metadata-only and fully decoded photos.
-	// Leave the old entry available until processing and the write succeed.
-	save := func() (models.PerfStats, error) {
+	save := func(reason string) (models.PerfStats, error) {
+		if err := ctx.Err(); err != nil {
+			return perf, err
+		}
+		if err := src.validate(filePath); err != nil {
+			return perf, err
+		}
 		dbStart := time.Now()
-		if err := e.db.SavePhoto(ctx, metadata, exists); err != nil {
+		if err := e.db.SaveIndexedPhoto(ctx, metadata, seen, reason); err != nil {
 			return perf, fmt.Errorf("failed to save photo: %w", err)
 		}
-		perf.WasUpdated = exists
+		perf.WasUpdated = seen.ID != 0
 		perf.DatabaseTime = time.Since(dbStart)
-		perf.TotalTime = time.Since(startTime)
+		if metadata.PerceptualHash != "" {
+			e.mu.Lock()
+			e.stats.ThumbnailsGenerated += len(metadata.Thumbnails)
+			e.stats.HashesComputed++
+			e.mu.Unlock()
+		}
 		return perf, nil
 	}
 
@@ -410,7 +387,7 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 			float64(metadata.FileSize)/1024/1024,
 			float64(maxFileSizeBytes)/1024/1024)
 
-		return save()
+		return save(database.PreviewFileSize)
 	}
 
 	// Check image dimensions if available (after EXIF extraction)
@@ -423,7 +400,7 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 				float64(pixels)/1_000_000,
 				float64(maxImagePixels)/1_000_000)
 
-			return save()
+			return save(database.PreviewDimensions)
 		}
 	}
 
@@ -434,36 +411,19 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 		return perf, err
 	}
 
-	// Try RAW decode if applicable
 	if isRawFile && IsRawSupported() {
-		// Try to decode RAW image
-		var decodeErr error
-		img, decodeErr = DecodeRaw(filePath)
-		if decodeErr != nil {
-			log.Printf("RAW image decode failed for %s: %v, trying embedded JPEG", filepath.Base(filePath), decodeErr)
-			// Try to extract embedded JPEG preview as fallback
-			img, decodeErr = ExtractEmbeddedJPEG(filePath)
-			if decodeErr != nil {
-				log.Printf("Embedded JPEG extraction also failed for %s: %v, will use metadata-only", filepath.Base(filePath), decodeErr)
-			} else {
-				log.Printf("Successfully extracted embedded JPEG preview for %s", filepath.Base(filePath))
-			}
+		img, err = decodeRawSnapshot(ctx, e.sourceRoot, filePath, src.data)
+		if err != nil {
+			return perf, fmt.Errorf("failed to decode RAW snapshot: %w", err)
 		}
 	}
 
-	// If we don't have an image yet, try standard image decode
 	if img == nil {
-		file, err := os.Open(filePath)
-		if err != nil {
-			return perf, fmt.Errorf("failed to open image: %w", err)
-		}
-		defer file.Close()
-
 		// Guard the decode with a cheap header-only dimension check. The
 		// EXIF-based megapixel check above only works when EXIF dimensions
 		// are present; without this a crafted or EXIF-less image could force
 		// an arbitrarily large allocation.
-		if cfg, _, err := image.DecodeConfig(file); err == nil {
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(src.data)); err == nil {
 			pixels := int64(cfg.Width) * int64(cfg.Height)
 			if pixels > maxImagePixels {
 				log.Printf("⚠️  Skipping oversized image: %s (%dx%d = %.1f MP exceeds %.0f MP limit)",
@@ -472,26 +432,28 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 					float64(pixels)/1_000_000,
 					float64(maxImagePixels)/1_000_000)
 
-				return save()
+				return save(database.PreviewDimensions)
 			}
 		}
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return perf, fmt.Errorf("failed to rewind image file: %w", err)
-		}
-
 		var decodeErr error
-		img, _, decodeErr = image.Decode(file)
+		img, _, decodeErr = image.Decode(bytes.NewReader(src.data))
 		if decodeErr != nil {
 			// For RAW files that can't be decoded, we can still store metadata
 			if isRawFile {
 				log.Printf("RAW file %s indexed with metadata only (no thumbnail)", filepath.Base(filePath))
 				perf.ImageDecodeTime = time.Since(decodeStart)
 
-				return save()
+				if !IsRawSupported() {
+					return save(database.PreviewRawUnavailable)
+				}
+				return save(database.PreviewDecodeFailed)
 			}
 			return perf, fmt.Errorf("failed to decode image: %w", decodeErr)
 		}
 	}
+	// The save closure still needs the file identity, but no longer needs
+	// to retain the encoded bytes while generating derivatives.
+	src.data = nil
 	perf.ImageDecodeTime = time.Since(decodeStart)
 
 	// Backfill dimensions from the decoded image when EXIF lacked them
@@ -537,24 +499,11 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return perf, err
+	}
 	metadata.Thumbnails = thumbnails
 	perf.ThumbnailTime = time.Since(thumbnailStart)
-
-	e.mu.Lock()
-	e.stats.ThumbnailsGenerated += len(thumbnails)
-	e.mu.Unlock()
-
-	// Log diagnostics if logger is enabled
-	if e.qualityLogger != nil {
-		if err := e.qualityLogger.Log(diag); err != nil {
-			log.Printf("Warning: Failed to log quality diagnostics: %v", err)
-		}
-	}
-
-	// Log warnings to stderr if any
-	if len(diag.Warnings) > 0 {
-		quality.LogToStderr(diag)
-	}
 
 	// Extract color palette from the smallest available thumbnail for efficiency
 	colorStart := time.Now()
@@ -602,21 +551,45 @@ func (e *Engine) processFile(ctx context.Context, filePath string) (models.PerfS
 	metadata.PerceptualHash = phash
 	perf.PerceptualHashTime = time.Since(phashStart)
 
-	e.mu.Lock()
-	e.stats.HashesComputed++
-	e.mu.Unlock()
-
 	// Infer metadata
 	inferStart := time.Now()
 	InferMetadata(metadata)
 	perf.InferenceTime = time.Since(inferStart)
 
-	return save()
+	// Emit QA for the committed snapshot only. A concurrent edit can force
+	// this entire attempt to be discarded and retried.
+	perf, err = save("")
+	if err != nil {
+		return perf, err
+	}
+	// Log diagnostics if logger is enabled
+	if e.qualityLogger != nil {
+		if err := e.qualityLogger.Log(diag); err != nil {
+			log.Printf("Warning: Failed to log quality diagnostics: %v", err)
+		}
+	}
+
+	if diag.Sample != nil && e.artifactManager != nil {
+		if err := e.artifactManager.SaveArtifacts(diag.ImgID, diag.Sample, diag); err != nil {
+			log.Printf("Warning: Failed to save quality artifacts: %v", err)
+		}
+	}
+
+	// Log warnings to stderr if any
+	if len(diag.Warnings) > 0 {
+		quality.LogToStderr(diag)
+	}
+
+	return perf, nil
 }
 
 // findDNGFiles recursively finds all supported image files in a directory
 // Supports: DNG, JPEG, JPG, BMP
 func (e *Engine) findDNGFiles(rootPath string) ([]string, error) {
+	return e.findDNGFilesContext(context.Background(), rootPath)
+}
+
+func (e *Engine) findDNGFilesContext(ctx context.Context, rootPath string) ([]string, error) {
 	var files []string
 
 	supportedExts := map[string]bool{
@@ -627,7 +600,13 @@ func (e *Engine) findDNGFiles(rootPath string) ([]string, error) {
 	}
 
 	err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
+			if path == rootPath {
+				return err
+			}
 			// Log and continue: one unreadable directory must not abort
 			// indexing of an entire library.
 			log.Printf("⚠️  Skipping %s: %v", path, err)

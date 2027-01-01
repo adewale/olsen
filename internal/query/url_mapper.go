@@ -95,7 +95,7 @@ func (m *URLMapper) ParsePath(path string, queryString string) (QueryParams, err
 
 	default:
 		// Try to parse as year/month/day
-		if year, err := strconv.Atoi(segments[0]); err == nil && year >= 1900 && year <= 2100 {
+		if year, ok := parseYear(segments[0]); ok {
 			params.Year = &year
 
 			if len(segments) >= 2 {
@@ -123,6 +123,13 @@ func (m *URLMapper) ParsePath(path string, queryString string) (QueryParams, err
 	return params, nil
 }
 
+// parseYear accepts the entire four-digit year range shared by EXIF and
+// SQLite strftime('%Y'). Older scans can legitimately predate 1900.
+func parseYear(value string) (int, bool) {
+	year, err := strconv.Atoi(value)
+	return year, err == nil && year >= 0 && year <= 9999
+}
+
 // parseQueryString parses URL query parameters into QueryParams
 func (m *URLMapper) parseQueryString(values url.Values, params *QueryParams) {
 	// Temporal filters
@@ -130,7 +137,7 @@ func (m *URLMapper) parseQueryString(values url.Values, params *QueryParams) {
 		if year == "unknown" {
 			y := UnknownYear
 			params.Year = &y
-		} else if y, err := strconv.Atoi(year); err == nil && y >= 1900 && y <= 2100 {
+		} else if y, ok := parseYear(year); ok {
 			params.Year = &y
 		}
 	}

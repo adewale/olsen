@@ -125,8 +125,7 @@ func TestBurstAnalysisReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// An invalid middle ID fails after a partial write. The existing group
-	// must be restored with all its original members.
+	// An invalid middle ID must leave the existing group unchanged.
 	if err := detector.SaveBursts([][]int{{1, 999, 3}}); err == nil {
 		t.Fatal("saved a burst with a missing photo")
 	}
@@ -146,6 +145,12 @@ func TestBurstAnalysisReplacement(t *testing.T) {
 		t.Fatalf("time_span_seconds = %v, want 1.5", span)
 	}
 
+	if err := detector.SaveBursts(nil); err == nil {
+		t.Fatal("stale empty batch cleared a valid group")
+	}
+	if _, err := db.Exec("UPDATE photos SET focal_length = NULL WHERE id=2"); err != nil {
+		t.Fatal(err)
+	}
 	if err := detector.SaveBursts(nil); err != nil {
 		t.Fatal(err)
 	}

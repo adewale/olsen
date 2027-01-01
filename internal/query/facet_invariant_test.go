@@ -150,6 +150,7 @@ func insertRandomCorpus(t *testing.T, db *sql.DB, rng *rand.Rand, n int) {
 	}
 	lenses := []string{"RF24-70mm F2.8 L IS USM", "Summilux-M 1:1.4/50 ASPH.", ""}
 	colours := []string{"red", "green", "blue", "gray", "black", "white"}
+	years := []int{0, 1, 1899, 2024, 2101, 9999}
 	tods := []string{"morning", "midday", "evening", "night"}
 	seasons := []string{"spring", "summer", "fall", "winter"}
 	focalCats := []string{"wide", "normal", "telephoto"}
@@ -168,7 +169,7 @@ func insertRandomCorpus(t *testing.T, db *sql.DB, rng *rand.Rand, n int) {
 			b = b.WithoutDate() // some photos have unknown dates
 		} else {
 			b = b.WithDateTaken(time.Date(
-				2020+rng.Intn(5), time.Month(1+rng.Intn(12)), 1+rng.Intn(28),
+				years[rng.Intn(len(years))], time.Month(1+rng.Intn(12)), 1+rng.Intn(28),
 				rng.Intn(24), 0, 0, 0, time.UTC))
 		}
 

@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -34,10 +35,15 @@ func ExtractMetadata(filePath string) (*models.PhotoMetadata, error) {
 
 	// Read file data
 	data := make([]byte, fileInfo.Size())
-	if _, err := file.Read(data); err != nil {
+	if _, err := io.ReadFull(file, data); err != nil {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
 
+	return extractMetadata(filePath, fileInfo, data)
+}
+
+// extractMetadata parses the exact bytes used for hashing and decoding.
+func extractMetadata(filePath string, fileInfo os.FileInfo, data []byte) (*models.PhotoMetadata, error) {
 	// Parse EXIF
 	rawExif, err := exif.SearchAndExtractExif(data)
 	if err != nil {

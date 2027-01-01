@@ -1,8 +1,13 @@
 package indexer
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
+
+	"github.com/mattn/go-sqlite3"
 
 	"github.com/adewale/olsen/internal/database"
 )
@@ -37,8 +42,14 @@ type Photo struct {
 
 // DetectBursts finds all burst sequences in the database
 func (bd *BurstDetector) DetectBursts() ([][]int, error) {
+	return bd.detectBursts(bd.db)
+}
+
+func (bd *BurstDetector) detectBursts(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) ([][]int, error) {
 	// Only compare photos with enough EXIF data to verify a match.
-	rows, err := bd.db.Query(`
+	rows, err := db.Query(`
 		SELECT id, file_path, date_taken, camera_make, camera_model, focal_length
 		FROM photos
 		WHERE date_taken IS NOT NULL
@@ -75,9 +86,11 @@ func (bd *BurstDetector) findBurstSequences(photos []Photo) [][]int {
 	}
 
 	var bursts [][]int
-	i := 0
-
-	for i < len(photos) {
+	used := make([]bool, len(photos))
+	for i := range photos {
+		if used[i] {
+			continue
+		}
 		burst := []int{i}
 
 		// Try to extend burst from this starting point
@@ -86,7 +99,7 @@ func (bd *BurstDetector) findBurstSequences(photos []Photo) [][]int {
 			if photos[j].DateTaken.Sub(last.DateTaken) > bd.maxTimeDelta {
 				break // Photos are ordered by date, so no later photo can match.
 			}
-			if bd.canExtendBurst(photos, burst, j) {
+			if !used[j] && bd.canExtendBurst(photos, burst, j) {
 				burst = append(burst, j)
 			}
 		}
@@ -97,13 +110,10 @@ func (bd *BurstDetector) findBurstSequences(photos []Photo) [][]int {
 			burstIDs := make([]int, len(burst))
 			for k, idx := range burst {
 				burstIDs[k] = photos[idx].ID
+				// Another camera may have taken shots between these members.
+				used[idx] = true
 			}
 			bursts = append(bursts, burstIDs)
-
-			// Skip past this burst
-			i = burst[len(burst)-1] + 1
-		} else {
-			i++
 		}
 	}
 
@@ -140,15 +150,49 @@ func abs(x float64) float64 {
 	return x
 }
 
-// SaveBursts atomically replaces the previous analysis, including when no
-// bursts remain. On failure the prior groups and photo memberships survive.
+// Analyze detects and replaces groups in the same SQLite snapshot. A WAL
+// reader cannot upgrade a stale snapshot to a writer, so retry the entire
+// analysis on contention, never just its writes.
+func (bd *BurstDetector) Analyze() (int, error) {
+	for attempt := 0; ; attempt++ {
+		count, err := bd.analyze(nil)
+		var sqliteErr sqlite3.Error
+		if attempt >= 2 || !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrBusy {
+			return count, err
+		}
+	}
+}
+
+// SaveBursts checks a previously detected batch against the current catalog
+// before replacing any groups. This also rejects a stale empty batch.
 func (bd *BurstDetector) SaveBursts(bursts [][]int) error {
+	_, err := bd.analyze(&bursts)
+	return err
+}
+
+func (bd *BurstDetector) analyze(expected *[][]int) (int, error) {
 	tx, err := bd.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	bursts, err := bd.detectBursts(tx)
+	if err != nil {
+		return 0, err
+	}
+	if expected != nil && !slices.EqualFunc(bursts, *expected, slices.Equal[[]int]) {
+		return 0, errors.New("burst analysis is stale or invalid")
+	}
+	if err := bd.saveBursts(tx, bursts); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(bursts), nil
+}
 
+func (bd *BurstDetector) saveBursts(tx *sql.Tx, bursts [][]int) error {
 	if _, err := tx.Exec(`
 		UPDATE photos SET burst_group_id = NULL, burst_sequence = NULL,
 		                  burst_count = NULL, is_burst_representative = FALSE
@@ -220,7 +264,7 @@ func (bd *BurstDetector) SaveBursts(bursts [][]int) error {
 		}
 	}
 
-	return tx.Commit()
+	return nil
 }
 
 // GetBurstStats returns statistics about detected bursts
