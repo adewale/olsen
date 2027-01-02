@@ -2,21 +2,17 @@ package indexer
 
 import (
 	"fmt"
-	"math/bits"
 	"math/rand"
 	"testing"
 )
 
-// phashString renders a hash value in the format goimagehash.ToString
-// produces and the database stores ("p:%016x").
+// phashString renders a hash value in the catalog format.
 func phashString(v uint64) string {
 	return fmt.Sprintf("p:%016x", v)
 }
 
 // TestHammingDistanceProperties checks the metric axioms of HammingDistance
-// over random hash pairs, using math/bits.OnesCount64 as an independent
-// oracle (differential testing: the stdlib popcount defines the right
-// answer, no hand-written expected values needed).
+// over random hash pairs against an independent bit-by-bit count.
 func TestHammingDistanceProperties(t *testing.T) {
 	t.Parallel()
 
@@ -48,8 +44,13 @@ func TestHammingDistanceProperties(t *testing.T) {
 			t.Fatalf("d(a,b) = %d outside [0, 64]", dAB)
 		}
 
-		// Differential oracle: distance must equal popcount(a XOR b)
-		if want := bits.OnesCount64(a ^ b); dAB != want {
+		want := 0
+		for i := range 64 {
+			if (a>>i)&1 != (b>>i)&1 {
+				want++
+			}
+		}
+		if dAB != want {
 			t.Fatalf("d(a,b) = %d, want popcount(a^b) = %d (a=%016x b=%016x)", dAB, want, a, b)
 		}
 
@@ -72,7 +73,8 @@ func TestHammingDistanceRejectsMalformedHashes(t *testing.T) {
 	t.Parallel()
 
 	valid := phashString(0xdeadbeef)
-	for _, bad := range []string{"", "nonsense", "p:", "p:zzzz", ":0123456789abcdef"} {
+	for _, bad := range []string{"", "nonsense", "p:", "p:zzzz", "p:123", ":0123456789abcdef",
+		"p:0123456789abcdef0", "p:0123456789abcdeg", "a:0123456789abcdef"} {
 		if _, err := HammingDistance(bad, valid); err == nil {
 			t.Errorf("HammingDistance(%q, valid) = nil error, want parse failure", bad)
 		}

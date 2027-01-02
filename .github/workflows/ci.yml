@@ -29,7 +29,16 @@ jobs:
       run: go mod download
 
     - name: Verify dependencies
-      run: go mod verify
+      run: |
+        go mod verify
+        go mod tidy -diff
+        # Check the modules actually compiled, following any replacements.
+        # Upstream manifests still mention the old resizer for unused tools.
+        go list -deps -test -f '{{with .Module}}{{(or .Replace .).Path}}{{end}}' ./... > "$RUNNER_TEMP/olsen-modules"
+        if grep -Fx -e github.com/nfnt/resize -e gopkg.in/yaml.v2 "$RUNNER_TEMP/olsen-modules"; then
+          echo "Archived dependency reintroduced in the build or tests"
+          exit 1
+        fi
 
     - name: Run gofmt
       run: |

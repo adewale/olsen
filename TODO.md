@@ -539,13 +539,13 @@
 ## Dependencies & Requirements
 
 ### Current Dependencies (all installed)
-- Go 1.25+
+- Go 1.26+
 - SQLite 3
 - github.com/corona10/goimagehash (perceptual hashing)
 - github.com/dsoprea/go-exif/v3 (EXIF extraction)
 - github.com/mattn/go-sqlite3 (SQLite driver)
 - github.com/mccutchen/palettor (color extraction)
-- github.com/nfnt/resize (image resizing)
+- github.com/schankst/resize (image resizing)
 
 ### Future Dependencies
 - github.com/google/uuid (for IDs) - may already be indirect
