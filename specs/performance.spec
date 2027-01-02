@@ -428,7 +428,7 @@ fi
 ## References
 
 - Go standard library: `time` package for high-resolution timing
-- Lanczos3 resampling: `github.com/nfnt/resize`
+- Lanczos3 resampling: `github.com/schankst/resize`
 - K-means clustering: `github.com/mccutchen/palettor`
 - LibRaw documentation: https://www.libraw.org/docs
 

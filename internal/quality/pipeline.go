@@ -15,7 +15,7 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/nfnt/resize"
+	"github.com/schankst/resize"
 
 	"github.com/adewale/olsen/pkg/models"
 )
@@ -80,6 +80,9 @@ type ThumbnailResult struct {
 
 // GenerateThumbnailsWithDiag generates thumbnails with full instrumentation
 func GenerateThumbnailsWithDiag(ctx context.Context, img image.Image, meta ImageMetadata, cfg ThumbnailConfig) (map[models.ThumbnailSize][]byte, *ImageDiag, error) {
+	if img == nil || img.Bounds().Empty() {
+		return nil, nil, fmt.Errorf("cannot generate thumbnails for an empty image")
+	}
 	t0 := time.Now()
 
 	// Initialize diagnostics
@@ -162,18 +165,10 @@ func GenerateThumbnailsWithDiag(ctx context.Context, img image.Image, meta Image
 			}
 		}
 
-		// Calculate dimensions preserving aspect ratio
-		var newWidth, newHeight uint
-		if width > height {
-			newWidth = size.maxDimension
-			newHeight = 0 // resize library calculates
-		} else {
-			newWidth = 0
-			newHeight = size.maxDimension
+		thumb, err := ResizeLongEdge(img, size.maxDimension, cfg.Filter)
+		if err != nil {
+			return nil, diag, fmt.Errorf("resize thumbnail %s: %w", size.name, err)
 		}
-
-		// Resize
-		thumb := resize.Resize(newWidth, newHeight, img, cfg.Filter)
 
 		resizeTime := msSince(resizeStart)
 		if size.name == models.ThumbnailMedium {
@@ -239,7 +234,10 @@ func GenerateThumbnailsWithDiag(ctx context.Context, img image.Image, meta Image
 
 		reference := mediumThumb
 		if cfg.Filter != resize.Lanczos3 {
-			reference = generateReferenceThumbnail(img, 512)
+			reference, err = ResizeLongEdge(img, 512, resize.Lanczos3)
+			if err != nil {
+				return nil, diag, fmt.Errorf("resize QA reference: %w", err)
+			}
 		}
 		metrics, err := ComputeAllMetrics(reference, delivered)
 		if err != nil {
@@ -271,38 +269,6 @@ func msSince(t time.Time) float64 {
 	return float64(time.Since(t).Microseconds()) / 1000.0
 }
 
-func filterName(f resize.InterpolationFunction) string {
-	// This is a bit of a hack since InterpolationFunction doesn't expose its name
-	// We could use a map or switch if needed
-	return "Lanczos3" // Default assumption
-}
-
 func shouldSample(rate float64) bool {
 	return rate > 0 && rate <= 1 && rand.Float64() < rate
-}
-
-func generateReferenceThumbnail(img image.Image, targetSize uint) image.Image {
-	// Generate a high-quality reference using best-known settings
-	bounds := img.Bounds()
-	width := uint(bounds.Dx())
-	height := uint(bounds.Dy())
-
-	var newWidth, newHeight uint
-	if width > height {
-		newWidth = targetSize
-		newHeight = 0
-	} else {
-		newWidth = 0
-		newHeight = targetSize
-	}
-
-	// Use Lanczos3 for reference
-	return resize.Resize(newWidth, newHeight, img, resize.Lanczos3)
-}
-
-func max(a, b uint) uint {
-	if a > b {
-		return a
-	}
-	return b
 }

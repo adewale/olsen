@@ -431,7 +431,7 @@ User Query
 |-----------|-----------|---------|
 | Language | Go 1.26+ | Performance, concurrency |
 | Database | SQLite 3 | Embedded, portable |
-| Image Processing | Go stdlib + nfnt/resize | Decoding, resizing |
+| Image Processing | Go stdlib + schankst/resize | Decoding, resizing |
 | Color Extraction | palettor | K-means clustering |
 | Perceptual Hash | goimagehash | pHash algorithm |
 | EXIF Parsing | exif-go (dsoprea/go-exif/v3) | Metadata extraction |

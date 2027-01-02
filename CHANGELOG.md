@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added 11 EveryState models, deterministic concurrency regressions and fuzz targets for burst grouping and filter removal.
 
 ### Maintenance
+- Switched thumbnails and perceptual hashes to the maintained schankst/resize fork. Extremely narrow photos now produce decodable thumbnails with a short edge of at least one pixel.
+- Updated go-errors/errors to v1.5.3 and routed the EXIF tag table through go.yaml.in/yaml/v2 v2.4.5. Build from a checkout because the EXIF compatibility adapter uses a local module replacement.
 - Updated SQLite, LibRaw bindings, Go image and networking libraries, and CI tools. Builds now require Go 1.26 and a C compiler.
 - Re-indexing preserves photo IDs, tags, and collection memberships. A failed decode or database write leaves the last good entry intact. Thumbnail URLs and ETags distinguish rapid updates.
 - Preserved LibRaw brightness and gamma defaults to avoid black RAW images. Both bindings now decode a real uncompressed DNG in CI.
@@ -30,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Property-based tests and fuzzing: `FuzzParsePath` (775K+ executions clean) plus URL roundtrip, pHash metric-axiom (with `math/bits` as differential oracle), RGB↔HSL bounds/roundtrip, and chromatic hue-coverage properties
 - `TestFacetClickInvariant`: enforces the state machine's fundamental rule — every facet value with count N returns exactly N photos when clicked — over generated photo corpora and reachable filter states
 - Doc-sync tests: every CLI command must appear in README.md, and every documented `olsen` invocation must use flags the binary actually defines (the binary is the source of truth)
-- Differential tests: nfnt/resize vs x/image/draw (SSIM ≥ 0.999 today — migration harness for the archived library), both LibRaw bindings on shared fixtures, year facet SQL vs Go recount, and a characterization test pinning each binding's exact failure mode on the JPEG-compressed Monochrom DNG
+- Differential tests cover Lanczos3 vs x/image/draw, both LibRaw bindings on shared fixtures, year facet SQL vs Go recount, and a characterization test pinning each binding's exact failure mode on the JPEG-compressed Monochrom DNG
 - Mutation testing: `make test-mutation` (gremlins) plus a weekly scheduled workflow; `internal/database` now at 100% mutation efficacy after adding tests that kill the 4 surviving mutants (NULL-storage semantics, `:memory:` pool pinning)
 - `internal/testsupport`: shared `PhotoBuilder` test-data builder with per-field overrides and SQL/interface insertion helpers
 - HTTP-level explorer tests with positive *and* negative oracles (no internal-error leaks, 404s for unknown paths, ETag/304 behavior, the `?limit=0` panic regression at the handler level)

@@ -7,7 +7,7 @@ import (
 	"image/jpeg"
 	"time"
 
-	"github.com/nfnt/resize"
+	"github.com/schankst/resize"
 )
 
 // ApproachConfig defines a thumbnail generation approach to test
@@ -45,22 +45,10 @@ func TestApproach(reference image.Image, config ApproachConfig, targetSize uint)
 		img = applyUnsharpMask(img, config.SharpenAmount)
 	}
 
-	// Calculate dimensions preserving aspect ratio
-	bounds := img.Bounds()
-	width := uint(bounds.Dx())
-	height := uint(bounds.Dy())
-
-	var newWidth, newHeight uint
-	if width > height {
-		newWidth = targetSize
-		newHeight = 0 // resize library calculates to preserve aspect ratio
-	} else {
-		newWidth = 0
-		newHeight = targetSize
+	thumbnail, err := ResizeLongEdge(img, targetSize, config.ResizeMethod)
+	if err != nil {
+		return nil, fmt.Errorf("resize thumbnail: %w", err)
 	}
-
-	// Resize
-	thumbnail := resize.Resize(newWidth, newHeight, img, config.ResizeMethod)
 
 	// Post-sharpening if enabled
 	if config.PostSharpen {
@@ -69,7 +57,7 @@ func TestApproach(reference image.Image, config ApproachConfig, targetSize uint)
 
 	// Encode as JPEG
 	var buf bytes.Buffer
-	err := jpeg.Encode(&buf, thumbnail, &jpeg.Options{Quality: config.JPEGQuality})
+	err = jpeg.Encode(&buf, thumbnail, &jpeg.Options{Quality: config.JPEGQuality})
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode thumbnail: %w", err)
 	}
@@ -85,12 +73,10 @@ func TestApproach(reference image.Image, config ApproachConfig, targetSize uint)
 
 	// Resize reference image to same size as thumbnail for fair comparison
 	thumbBounds := decodedThumbnail.Bounds()
-	resizedReference := resize.Resize(
-		uint(thumbBounds.Dx()),
-		uint(thumbBounds.Dy()),
-		reference,
-		resize.Lanczos3, // Use high-quality resize for reference
-	)
+	resizedReference, err := ResizeLongEdge(reference, targetSize, resize.Lanczos3)
+	if err != nil {
+		return nil, fmt.Errorf("resize comparison reference: %w", err)
+	}
 
 	// Compute quality metrics
 	metrics, err := ComputeAllMetrics(resizedReference, decodedThumbnail)

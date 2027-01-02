@@ -224,7 +224,11 @@ func TestSampledJPEGDiagnostics(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := ComputePSNR(generateReferenceThumbnail(tt.img, 512), delivered)
+			ref, err := ResizeLongEdge(tt.img, 512, cfg.Filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := ComputePSNR(ref, delivered)
 			if err != nil {
 				t.Fatal(err)
 			}

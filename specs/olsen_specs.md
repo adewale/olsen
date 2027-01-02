@@ -1015,38 +1015,13 @@ Aspect-ratio-preserving thumbnails save ~20% storage vs forced square crops.
 **Algorithm: pHash (Discrete Cosine Transform)**
 
 **Process:**
-1. Resize to 32×32 grayscale
-2. Apply DCT (Discrete Cosine Transform)
-3. Extract low-frequency components (8×8)
-4. Compute median
-5. Set bits above median to 1, below to 0
-6. Result: 64-bit hash (stored as 16-char hex string)
+1. Resize to 64×64 with bilinear sampling, then convert to grayscale.
+2. Apply the discrete cosine transform.
+3. Extract the 8×8 low-frequency components.
+4. Set each bit when the corresponding coefficient is strictly above the median.
+5. Store the 64-bit hash as `p:` followed by 16 hexadecimal digits.
 
-**Implementation:**
-```go
-import "github.com/corona10/goimagehash"
-
-func computePerceptualHash(img image.Image) (string, error) {
-    hash, err := goimagehash.PerceptionHash(img)
-    if err != nil {
-        return "", err
-    }
-    return hash.ToString(), nil
-}
-
-func hammingDistance(hash1, hash2 string) (int, error) {
-    h1, err := goimagehash.ImageHashFromString(hash1)
-    if err != nil {
-        return 0, err
-    }
-    h2, err := goimagehash.ImageHashFromString(hash2)
-    if err != nil {
-        return 0, err
-    }
-    distance, err := h1.Distance(h2)
-    return distance, err
-}
-```
+[The implementation](../internal/indexer/phash.go) uses the transform and median helpers from goimagehash. The root package still imports the archived resizer. Hamming distance counts the set bits in the XOR of the two stored hash values.
 
 **Distance Thresholds:**
 - 0-5: Identical/near-identical (same photo, minor compression differences)
@@ -1589,19 +1564,10 @@ func BenchmarkDuplicateClustering(b *testing.B)
 ### 8.1 Installation
 
 ```bash
-# Install dependencies
-go get github.com/rwcarlsen/goexif/exif
-go get github.com/mattn/go-sqlite3
-go get github.com/nfnt/resize
-go get github.com/mccutchen/palettor
-go get github.com/corona10/goimagehash
-go get github.com/google/uuid
-
-# Build
-go build -o indexer
-
-# Verify
-./indexer --version
+# From a checkout, use the versions pinned in go.mod
+go mod download
+make build
+./bin/olsen version
 ```
 
 ### 8.2 Typical Workflow

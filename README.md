@@ -153,7 +153,10 @@ The Go suite includes generated properties for filter round trips, facet counts,
 Run benchmarks:
 ```bash
 go test -bench=. -benchtime=3s ./internal/indexer/
+go test -run '^$' -bench '^BenchmarkThumbnailPipeline$' -benchmem ./internal/quality
 ```
+
+The [thumbnail benchmark](docs/thumbnail-benchmark.md) measures all four JPEG sizes and compares decoded output against an independent reference.
 
 ## Database Schema
 
@@ -177,11 +180,17 @@ Opening an older catalog automatically upgrades it to schema version 2. Back up 
 
 ## Dependencies
 
-- `github.com/dsoprea/go-exif/v3`: EXIF metadata extraction (supports all standard tags including Flash)
-- `github.com/mattn/go-sqlite3`: SQLite database driver
-- `github.com/nfnt/resize`: Image resizing with Lanczos3
-- `github.com/mccutchen/palettor`: K-means color palette extraction
-- `github.com/corona10/goimagehash`: Perceptual hashing
+| Module | Purpose |
+|---|---|
+| `github.com/dsoprea/go-exif/v3` | Photo metadata |
+| `github.com/mattn/go-sqlite3` | SQLite catalog |
+| `github.com/schankst/resize` | Lanczos3 thumbnails and bilinear hash sampling |
+| `github.com/mccutchen/palettor` | K-means color palette extraction |
+| `github.com/corona10/goimagehash` | Grayscale conversion, DCT and median for perceptual hashing |
+| `golang.org/x/image` | BMP and TIFF decoding, reference resampling |
+| `github.com/seppedelanghe/go-libraw`, `github.com/inokone/golibraw` | Optional bindings to system LibRaw |
+
+Build from a checkout with `make build`. The EXIF reader imports the old YAML path. A local adapter forwards its tag table to the maintained `go.yaml.in/yaml/v2` parser. Go disallows remote `go install ...@version` for modules with a local replacement. Remove the adapter when the EXIF reader switches imports.
 
 ## Web Explorer (Faceted Search)
 

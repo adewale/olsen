@@ -1,44 +1,70 @@
 package indexer
 
 import (
+	"errors"
 	"fmt"
 	"image"
+	"image/draw"
+	"math/bits"
+	"strconv"
 
-	"github.com/corona10/goimagehash"
+	"github.com/corona10/goimagehash/etcs"
+	"github.com/corona10/goimagehash/transforms"
+	"github.com/schankst/resize"
 )
 
-// ComputePerceptualHash computes a perceptual hash (pHash) for an image
+// ComputePerceptualHash preserves the goimagehash v1.1.0 catalog format.
+// Use its transform packages directly because PerceptionHash hardcodes
+// the archived resizer. Sampling, coefficient order and ties affect the bits.
 func ComputePerceptualHash(img image.Image) (string, error) {
-	hash, err := goimagehash.PerceptionHash(img)
+	sample, err := resize.ResizeE(64, 64, img, resize.Bilinear)
 	if err != nil {
-		return "", fmt.Errorf("failed to compute perceptual hash: %w", err)
+		return "", fmt.Errorf("resize for perceptual hash: %w", err)
 	}
-	return hash.ToString(), nil
+	if sample.Bounds().Empty() {
+		return "", errors.New("cannot hash an empty image")
+	}
+	// A 64×64 subimage passes through ResizeE unchanged. Rgb2GrayFast
+	// always reads from (0, 0), regardless of the image's actual origin.
+	if sample.Bounds().Min != (image.Point{}) {
+		aligned := image.NewRGBA64(image.Rect(0, 0, 64, 64))
+		draw.Draw(aligned, aligned.Bounds(), sample, sample.Bounds().Min, draw.Src)
+		sample = aligned
+	}
+
+	pixels := make([]float64, 64*64)
+	transforms.Rgb2GrayFast(sample, &pixels)
+	transforms.DCT2DFast64(&pixels)
+	low := transforms.FlattenPixelsFast64(pixels, 8, 8)
+	median := etcs.MedianOfPixelsFast64(low)
+	var hash uint64
+	for _, coefficient := range low {
+		hash <<= 1
+		if coefficient > median {
+			hash |= 1
+		}
+	}
+	return fmt.Sprintf("p:%016x", hash), nil
 }
 
-// HammingDistance calculates the Hamming distance between two perceptual hashes.
-//
-// Hashes are stored in the database as the hex form produced by
-// ImageHash.ToString(); the suggested replacement (LoadImageHash) decodes a
-// gob binary format and cannot parse them, so the deprecated parser is the
-// correct one here.
+func parsePerceptualHash(s string) (uint64, error) {
+	if len(s) != 18 || s[:2] != "p:" {
+		return 0, errors.New("expected p: followed by 16 hexadecimal digits")
+	}
+	return strconv.ParseUint(s[2:], 16, 64)
+}
+
+// HammingDistance counts the differing bits between two catalog pHashes.
 func HammingDistance(hash1, hash2 string) (int, error) {
-	h1, err := goimagehash.ImageHashFromString(hash1) //nolint:staticcheck // see doc comment
+	a, err := parsePerceptualHash(hash1)
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse hash1: %w", err)
 	}
-
-	h2, err := goimagehash.ImageHashFromString(hash2) //nolint:staticcheck // see doc comment
+	b, err := parsePerceptualHash(hash2)
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse hash2: %w", err)
 	}
-
-	distance, err := h1.Distance(h2)
-	if err != nil {
-		return 0, fmt.Errorf("failed to calculate distance: %w", err)
-	}
-
-	return distance, nil
+	return bits.OnesCount64(a ^ b), nil
 }
 
 // AreSimilar checks if two images are similar based on their perceptual hashes

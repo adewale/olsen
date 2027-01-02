@@ -14,8 +14,10 @@ import (
 	golibraw "github.com/inokone/golibraw"
 	golibrawnew "github.com/seppedelanghe/go-libraw"
 
+	"github.com/schankst/resize"
+	"golang.org/x/image/draw"
+
 	"github.com/adewale/olsen/internal/quality"
-	"github.com/nfnt/resize"
 )
 
 func init() {
@@ -195,42 +197,23 @@ func benchmarkApproach(filePath string, approach LibRawApproach) (*LibRawResult,
 
 	// Generate thumbnail and compute quality metrics
 	startThumb := time.Now()
-	thumbnail := generateTestThumbnail(img, 512)
+	thumbnail, err := quality.ResizeLongEdge(img, 512, resize.Lanczos3)
 	result.ThumbnailTime = time.Since(startThumb)
-
-	// Compute metrics vs reference (using Lanczos3 as reference)
-	reference := generateReferenceThumbnail(img, 512)
-	metrics, err := quality.ComputeAllMetrics(reference, thumbnail)
-	if err == nil {
-		result.Metrics = metrics
-	}
-
 	result.TotalTime = time.Since(startTotal)
-
-	return result, nil
-}
-
-func generateTestThumbnail(img image.Image, targetSize uint) image.Image {
-	bounds := img.Bounds()
-	width := uint(bounds.Dx())
-	height := uint(bounds.Dy())
-
-	var newWidth, newHeight uint
-	if width > height {
-		newWidth = targetSize
-		newHeight = 0
-	} else {
-		newWidth = 0
-		newHeight = targetSize
+	if err != nil {
+		result.Error = err
+		return result, err
 	}
 
-	// Use Lanczos3 resize
-	return resize.Resize(newWidth, newHeight, img, resize.Lanczos3)
-}
-
-func generateReferenceThumbnail(img image.Image, targetSize uint) image.Image {
-	// Same as test for now
-	return generateTestThumbnail(img, targetSize)
+	// Use an independent resampler, outside the timed thumbnail operation.
+	reference := image.NewRGBA(thumbnail.Bounds())
+	draw.CatmullRom.Scale(reference, reference.Bounds(), img, img.Bounds(), draw.Src, nil)
+	result.Metrics, err = quality.ComputeAllMetrics(reference, thumbnail)
+	if err != nil {
+		result.Error = err
+		return result, err
+	}
+	return result, nil
 }
 
 func findDNGFiles(dir string) ([]string, error) {

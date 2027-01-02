@@ -223,7 +223,7 @@ Flags may appear before or after positional arguments; `parseFlagsAnywhere` in `
 
 **EXIF Extraction:** Uses `github.com/dsoprea/go-exif/v3` which supports all standard EXIF tags including Flash. For BMP files without EXIF, falls back to basic file metadata (size, mod time).
 
-**Thumbnail Generation:** Uses Lanczos3 resampling (`github.com/nfnt/resize`) for high-quality downsampling. Thumbnails are stored as JPEG with 85% quality.
+**Thumbnail Generation:** Uses Lanczos3 resampling (`github.com/schankst/resize`) for high-quality downsampling. The indexer encodes JPEGs at quality 80, 85, 90 and 92 for the four sizes.
 
 **Color Extraction & Classification:**
 - Uses `github.com/mccutchen/palettor` for k-means clustering on 256px thumbnail
@@ -236,7 +236,7 @@ Flags may appear before or after positional arguments; `parseFlagsAnywhere` in `
 - **Saturation-first logic** prevents B&W photos from being misclassified as colored
 - See `specs/dominant_colours.spec` for complete algorithm
 
-**Perceptual Hash:** Uses `github.com/corona10/goimagehash` to compute 64-bit pHash. Hamming distance calculates similarity (threshold: 10 bits = near-duplicate).
+**Perceptual Hash:** Uses the transforms and median from `github.com/corona10/goimagehash` with bilinear sampling from `schankst/resize`. Avoid importing the root hash package, which would pull in the archived resizer. Hamming distance calculates similarity (threshold: 10 bits = near-duplicate).
 
 **Burst Detection:** Groups photos taken within 2 seconds with same camera and similar focal length. Minimum burst size is 3 photos. Representative is middle photo (TODO: use sharpest).
 
@@ -312,7 +312,7 @@ Current benchmarks (M3 Max): ~62ms per photo for metadata extraction + thumbnail
 Core dependencies (all specified in `go.mod`):
 - `github.com/dsoprea/go-exif/v3` - EXIF metadata extraction
 - `github.com/mattn/go-sqlite3` - SQLite driver (requires CGO)
-- `github.com/nfnt/resize` - Image resizing
+- `github.com/schankst/resize` - Image resizing
 - `github.com/mccutchen/palettor` - K-means color extraction
 - `github.com/corona10/goimagehash` - Perceptual hashing
 - `golang.org/x/image/bmp` - BMP format support
